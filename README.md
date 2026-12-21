@@ -4,6 +4,10 @@ AI agents write code that looks right, passes tests, and ships. They also leave 
 
 seider closes that gap. It detects the security flaws agents ship, notices when the guardrails around them are weakened, and signs a receipt for what was checked — so "CI was green" becomes something you can verify instead of something an agent claims. It runs in your CLI, your CI, and as an MCP tool, and it is local-first: your code never leaves your machine.
 
+## Status
+
+Design phase. No code is implemented yet; the design documents describe the intended product, not a release.
+
 ## Why Seider?
 
 1. **Catches what agents actually get wrong.** Hardcoded secrets, missing access rules, injection and XSS, slopsquatted dependencies — found by combining semantic checks with adapters to the best existing engines, instead of rebuilding another regex scanner.

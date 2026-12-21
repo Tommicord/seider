@@ -30,10 +30,10 @@ CROSS_COMPILE  ?=
 
 SRCEXTS        ?= .c
 HDREXTS        ?= .h
-DEPTH_LIMIT    ?= 32
+DEPTH_LIMIT    ?= 16
 EXCLUDE_PATTERNS ?= $(BUILD_ROOT)/% build/% bin/% .git/% .idea/% .specs/% vendor/% third_party/% node_modules/%
 
-EXTRA_CFLAGS   ?= -fdata-sections -ffunction-sections
+EXTRA_CFLAGS   ?= -fdata-sections -ffunction-sections -ffreestanding -fno-builtin -fno-stack-protector
 EXTRA_LDFLAGS  ?=
 EXTRA_LIBS     ?=
 EXE_LDFLAGS    ?=
@@ -161,7 +161,7 @@ ifeq ($(WERROR),1)
   WARNINGS += -Werror
 endif
 
-CFLAGS ?= -std=c11 $(OPT) $(WARNINGS)
+CFLAGS ?= -std=c17 $(OPT) $(WARNINGS)
 
 ifeq ($(SANITIZE),1)
   ifeq ($(PLATFORM),Windows)

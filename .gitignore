@@ -60,5 +60,5 @@ lib/
 # debug information files
 *.dwo
 
-# Hide internal .specs, not the product documentation, just for the baseline
+# Hide internal .specs until real design and docs are stablished
 .specs/
