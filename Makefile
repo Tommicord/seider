@@ -1,4 +1,5 @@
-# ===========================================================================
+# SPDX-License-Identifier: Apache-2.0
+
 # Seider build system
 #
 # Portable C build for Linux, macOS and Windows (MinGW-w64), with GCC or
@@ -15,11 +16,7 @@
 #   build/<build>/obj/<type>/...   object files and dependency files
 #   build/<build>/bin/...          executables
 #   build/<build>/lib/...          static and shared libraries
-# ===========================================================================
 
-# ---------------------------------------------------------------------------
-# User configuration
-# ---------------------------------------------------------------------------
 PROGRAM        ?= seider
 SRCDIRS        ?= src
 BUILD          ?= release
@@ -31,7 +28,7 @@ CROSS_COMPILE  ?=
 SRCEXTS        ?= .c
 HDREXTS        ?= .h
 DEPTH_LIMIT    ?= 16
-EXCLUDE_PATTERNS ?= $(BUILD_ROOT)/% build/% bin/% .git/% .idea/% .specs/% vendor/% third_party/% node_modules/%
+EXCLUDE_PATTERNS ?= $(BUILD_ROOT)/% build/% bin/% .git/% .idea/% .specs/% vendor/% third_party/% node_modules/% tools/%
 
 EXTRA_CFLAGS   ?= -fdata-sections -ffunction-sections -ffreestanding -fno-builtin -fno-stack-protector
 EXTRA_LDFLAGS  ?=
@@ -51,9 +48,6 @@ CTAGSFLAGS     ?=
 CLANG_FORMAT   ?= clang-format
 CLANG_TIDY     ?= clang-tidy
 
-# ---------------------------------------------------------------------------
-# Platform detection
-# ---------------------------------------------------------------------------
 ifeq ($(OS),Windows_NT)
   PLATFORM      := Windows
   EXE_SUFFIX    := .exe
@@ -85,9 +79,6 @@ else
   SHELL_KIND := posix
 endif
 
-# ---------------------------------------------------------------------------
-# Shell helpers
-# ---------------------------------------------------------------------------
 ifeq ($(SHELL_KIND),cmd)
   WINPATH = $(subst /,\,$(1))
   MKDIR_P = mkdir "$(call WINPATH,$(patsubst %/,%,$(1)))" 2>NUL & exit /b 0
@@ -115,9 +106,6 @@ else
   ECHO_CLOSE         = "
 endif
 
-# ---------------------------------------------------------------------------
-# Compiler defaults
-# ---------------------------------------------------------------------------
 ifeq ($(origin CC),default)
   ifeq ($(PLATFORM),Darwin)
     CC := $(CROSS_COMPILE)clang
@@ -129,9 +117,6 @@ ifeq ($(origin AR),default)
   AR := $(CROSS_COMPILE)ar
 endif
 
-# ---------------------------------------------------------------------------
-# Build mode and warning flags
-# ---------------------------------------------------------------------------
 BUILD_ROOT := $(patsubst %/,%,$(BUILD_ROOT))
 
 ifeq ($(strip $(BUILD_ROOT)),)
@@ -180,9 +165,6 @@ else
   PLATFORM_LDFLAGS := -Wl,--gc-sections
 endif
 
-# ---------------------------------------------------------------------------
-# Recursive source discovery
-# ---------------------------------------------------------------------------
 # rwildcard(root, pattern) returns matching files at any depth. The depth
 # limit prevents pathological trees or symlink loops from hanging make.
 rwildcard = $(call rwildcard_d,$(1),$(2),)
@@ -202,7 +184,7 @@ ALL_EXTS := $(addprefix *,$(SRCEXTS) $(HDREXTS))
 RAW := $(sort $(foreach d,$(SCAN_DIRS),$(call rwildcard,$(d),$(ALL_EXTS))))
 RAW := $(subst \,/,$(RAW))
 RAW := $(patsubst ./%,%,$(RAW))
-RAW := $(sort $(filter-out $(EXCLUDE_PATTERNS),$(RAW)))
+RAW := $(sort $(filter-out $(EXCLUDE_PATTERNS) tools/%,$(RAW)))
 
 SOURCES := $(sort $(foreach ext,$(SRCEXTS),$(filter %$(ext),$(RAW))))
 HEADERS := $(sort $(foreach ext,$(HDREXTS),$(filter %$(ext),$(RAW))))
@@ -215,9 +197,6 @@ ifneq ($(strip $(INCLUDE)),)
   override CPPFLAGS += $(addprefix -I,$(INCLUDE))
 endif
 
-# ---------------------------------------------------------------------------
-# Entry point detection
-# ---------------------------------------------------------------------------
 DEFAULT_MAIN := $(firstword $(wildcard $(addsuffix /main.c,$(SRC_ROOTS))))
 
 MAIN_RE_WIN   := \<main[ (]
@@ -240,9 +219,6 @@ endif
 MAIN_SRCS := $(call normalize_paths,$(MAIN_SRCS))
 MAIN_INVALID := $(if $(strip $(MAIN_SRCS)),$(if $(filter-out $(DETECTED_MAINS),$(MAIN_SRCS)),1),)
 
-# ---------------------------------------------------------------------------
-# Target type
-# ---------------------------------------------------------------------------
 TYPE := $(strip $(TYPE))
 ifeq ($(filter $(TYPE),auto exe static shared),)
   $(error TYPE must be auto, exe, static or shared)
@@ -257,9 +233,6 @@ ifeq ($(TYPE),auto)
   endif
 endif
 
-# ---------------------------------------------------------------------------
-# Output paths
-# ---------------------------------------------------------------------------
 OBJDIR := $(BUILD_ROOT)/$(BUILD)/obj/$(TYPE)
 BINDIR := $(BUILD_ROOT)/$(BUILD)/bin
 LIBDIR := $(BUILD_ROOT)/$(BUILD)/lib
@@ -298,9 +271,6 @@ MAIN_ALL_SRCS := $(sort $(DETECTED_MAINS) $(MAIN_SRCS))
 MAIN_ALL_OBJS := $(addprefix $(OBJDIR)/,$(MAIN_ALL_SRCS:.c=.o))
 COMMON_OBJS   := $(filter-out $(MAIN_ALL_OBJS),$(OBJS))
 
-# ---------------------------------------------------------------------------
-# Dependency generation
-# ---------------------------------------------------------------------------
 ifeq ($(NODEP),yes)
   DEPFLAGS :=
   DEPS     :=
@@ -309,9 +279,6 @@ else
   DEPS     := $(OBJS:.o=.d)
 endif
 
-# ---------------------------------------------------------------------------
-# Targets to build
-# ---------------------------------------------------------------------------
 ifeq ($(strip $(SOURCES)),)
   TARGETS :=
 else ifeq ($(TYPE),exe)
@@ -332,9 +299,6 @@ else
   endif
 endif
 
-# ---------------------------------------------------------------------------
-# Compile and link flags
-# ---------------------------------------------------------------------------
 COMPILE_FLAGS = $(CFLAGS) $(EXTRA_CFLAGS) $(TYPE_CFLAGS) $(SAN_FLAGS) $(LTO_FLAGS) $(CPPFLAGS)
 LINK_FLAGS    = $(CFLAGS) $(EXTRA_CFLAGS) $(SAN_FLAGS) $(LTO_FLAGS) $(LDFLAGS) $(PLATFORM_LDFLAGS) $(EXTRA_LDFLAGS)
 LINK_LIBS     = $(EXTRA_LIBS) $(LDLIBS)
@@ -342,15 +306,18 @@ ALL_SOURCES   := $(SOURCES) $(HEADERS)
 
 Q := $(if $(strip $(V)),,@)
 
-# ---------------------------------------------------------------------------
-# Rules
-# ---------------------------------------------------------------------------
+define NL
+endef
+
+SETEST_DIR := tools/setest
+TOOLS_DIRS := $(sort $(patsubst tools/%/Makefile,%,$(wildcard tools/*/Makefile)))
+
 .DEFAULT_GOAL := all
 .SUFFIXES:
 .DELETE_ON_ERROR:
 
 .PHONY: all objs run clean distclean help show tags ctags fmt fmt-check lint \
-        debug release size check-main check-lib
+        debug release size check-main check-lib test tools
 
 $(OBJDIR)/%.o: %.c
 	@-$(call MKDIR_P,$(dir $@))
@@ -395,6 +362,20 @@ endif
 clean:
 	@echo $(ECHO_OPEN)Cleaning $(BUILD_ROOT)$(ECHO_CLOSE)
 	@$(call RMDIR,$(BUILD_ROOT))
+ifneq ($(wildcard $(SETEST_DIR)/Makefile),)
+	@$(MAKE) --no-print-directory -C $(SETEST_DIR) clean
+endif
+
+test:
+	@$(MAKE) --no-print-directory -C $(SETEST_DIR) test
+
+tools:
+ifeq ($(strip $(TOOLS_DIRS)),)
+	@echo $(ECHO_OPEN)ERROR: no tool subdirectories with a Makefile found under tools/.$(ECHO_CLOSE)
+	@exit 1
+else
+	$(foreach dir,$(TOOLS_DIRS),$(Q)$(MAKE) --no-print-directory -C tools/$(dir)$(NL))
+endif
 
 distclean: clean
 	@-$(call RM_FILES,TAGS tags)
@@ -497,6 +478,8 @@ help:
 	@echo $(ECHO_OPEN)  objs           Compile only$(ECHO_CLOSE)
 	@echo $(ECHO_OPEN)  run            Build and run the executable$(ECHO_CLOSE)
 	@echo $(ECHO_OPEN)  size           Show executable section sizes$(ECHO_CLOSE)
+	@echo $(ECHO_OPEN)  test           Build and run all test suites$(ECHO_CLOSE)
+	@echo $(ECHO_OPEN)  tools          Run every tool subdirectory Makefile$(ECHO_CLOSE)
 	@echo $(ECHO_OPEN)  clean          Remove build artifacts$(ECHO_CLOSE)
 	@echo $(ECHO_OPEN)  distclean      clean plus editor tags$(ECHO_CLOSE)
 	@echo $(ECHO_OPEN)  fmt            Format sources with clang-format$(ECHO_CLOSE)
@@ -553,10 +536,6 @@ show:
 	@echo $(ECHO_OPEN)CLANG_TIDY: $(if $(HAVE_CLANG_TIDY),yes,no)$(ECHO_CLOSE)
 	@echo $(ECHO_OPEN)ETAGS: $(if $(HAVE_ETAGS),yes,no)$(ECHO_CLOSE)
 	@echo $(ECHO_OPEN)CTAGS: $(if $(HAVE_CTAGS),yes,no)$(ECHO_CLOSE)
-
-# ---------------------------------------------------------------------------
-# Generated dependencies
-# ---------------------------------------------------------------------------
 ifneq ($(strip $(DEPS)),)
 -include $(DEPS)
 endif

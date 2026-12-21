@@ -1,15 +1,28 @@
-# top-most EditorConfig file
+# SPDX-License-Identifier: Apache-2.0
 root = true
 
-# Unix-style newlines with a newline ending every file
 [*]
 charset = utf-8
 trim_trailing_whitespace = true
 end_of_line = lf
 insert_final_newline = true
 
+[{*.{c,h,mk,rst,s,S},Makefile,Makefile.*}]
+charset = utf-8
+end_of_line = lf
+insert_final_newline = true
+indent_style = tab
+indent_size = 4
+
 [Makefile]
 indent_style = space
 
 [*.{c,h}]
 indent_size = 4
+
+[*.yaml]
+charset = utf-8
+end_of_line = lf
+insert_final_newline = true
+indent_style = space
+indent_size = 2
