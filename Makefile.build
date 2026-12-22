@@ -1,0 +1,101 @@
+# SPDX-License-Identifier: Apache-2.0
+
+# Seider shared build rules
+#
+# Expects the including Makefile to define:
+#   OBJ_DIR, OBJS, SOURCES, HEADERS, ALL_SOURCES, TARGETS, SOURCE_LOCATION
+# and may define STATIC_LIB, STATIC_LIB_OBJS, or a custom COMPILE_FLAGS.
+# Provides shared compile, static archive, check, and dependency rules.
+
+ifeq ($(strip $(OBJ_DIR)),)
+  $(error OBJ_DIR must be set before including Makefile.build)
+endif
+ifeq ($(strip $(SOURCE_LOCATION)),)
+  $(error SOURCE_LOCATION must be set before including Makefile.build)
+endif
+
+COMPILE_FLAGS ?= $(CFLAGS) $(EXTRA_CFLAGS) $(TYPE_CFLAGS) $(SAN_FLAGS) $(LTO_FLAGS) $(CPPFLAGS)
+
+ifeq ($(NODEP),yes)
+  DEPFLAGS :=
+  DEPS     :=
+else
+  DEPFLAGS = -MMD -MP -MF $(@:.o=.d) -MT $@
+  DEPS     := $(OBJS:.o=.d)
+endif
+
+.PHONY: all objs fmt fmt-check lint tags ctags no-c-sources
+
+$(OBJ_DIR)/%.o: %.c
+	@-$(call MKDIR_P,$(dir $@))
+	$(Q)$(CC) $(COMPILE_FLAGS) $(DEPFLAGS) -c $< -o $@
+
+ifneq ($(strip $(STATIC_LIB)),)
+$(STATIC_LIB): $(STATIC_LIB_OBJS)
+	@-$(call MKDIR_P,$(dir $@))
+	$(Q)$(AR) rcs $@ $^
+	@echo $(ECHO_OPEN)Built $@$(ECHO_CLOSE)
+endif
+
+all: $(TARGETS)
+
+objs: $(OBJS)
+
+no-c-sources:
+	@echo $(ECHO_OPEN)ERROR: no .c sources found $(SOURCE_LOCATION).$(ECHO_CLOSE)
+	@exit 1
+
+fmt:
+ifeq ($(strip $(ALL_SOURCES)),)
+	@echo $(ECHO_OPEN)No sources or headers found $(SOURCE_LOCATION).$(ECHO_CLOSE)
+else ifeq ($(strip $(HAVE_CLANG_FORMAT)),)
+	@echo $(ECHO_OPEN)clang-format not found. Install LLVM and add it to PATH.$(ECHO_CLOSE)
+	@exit 1
+else
+	$(Q)$(CLANG_FORMAT) -i $(ALL_SOURCES)
+endif
+
+fmt-check:
+ifeq ($(strip $(ALL_SOURCES)),)
+	@echo $(ECHO_OPEN)No sources or headers found $(SOURCE_LOCATION).$(ECHO_CLOSE)
+else ifeq ($(strip $(HAVE_CLANG_FORMAT)),)
+	@echo $(ECHO_OPEN)clang-format not found. Install LLVM and add it to PATH.$(ECHO_CLOSE)
+	@exit 1
+else
+	$(Q)$(CLANG_FORMAT) --dry-run --Werror $(ALL_SOURCES)
+endif
+
+lint:
+ifeq ($(strip $(SOURCES)),)
+	@echo $(ECHO_OPEN)ERROR: no .c sources found $(SOURCE_LOCATION).$(ECHO_CLOSE)
+	@exit 1
+else ifeq ($(strip $(HAVE_CLANG_TIDY)),)
+	@echo $(ECHO_OPEN)clang-tidy not found. Install LLVM and add it to PATH.$(ECHO_CLOSE)
+	@exit 1
+else
+	$(Q)$(CLANG_TIDY) $(SOURCES) -- $(COMPILE_FLAGS)
+endif
+
+tags:
+ifeq ($(strip $(ALL_SOURCES)),)
+	@echo $(ECHO_OPEN)No sources or headers found $(SOURCE_LOCATION).$(ECHO_CLOSE)
+else ifeq ($(strip $(HAVE_ETAGS)),)
+	@echo $(ECHO_OPEN)etags not found. Install Emacs or add etags to PATH.$(ECHO_CLOSE)
+	@exit 1
+else
+	$(Q)$(ETAGS) $(ETAGSFLAGS) $(ALL_SOURCES)
+endif
+
+ctags:
+ifeq ($(strip $(ALL_SOURCES)),)
+	@echo $(ECHO_OPEN)No sources or headers found $(SOURCE_LOCATION).$(ECHO_CLOSE)
+else ifeq ($(strip $(HAVE_CTAGS)),)
+	@echo $(ECHO_OPEN)ctags not found. Install Universal Ctags or add ctags to PATH.$(ECHO_CLOSE)
+	@exit 1
+else
+	$(Q)$(CTAGS) $(CTAGSFLAGS) $(ALL_SOURCES)
+endif
+
+ifneq ($(strip $(DEPS)),)
+-include $(DEPS)
+endif

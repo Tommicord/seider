@@ -57,7 +57,6 @@ Mkfile.old
 [Bb]uild-*/
 out/
 bin/
-lib/
 
 # debug information files
 *.dwo

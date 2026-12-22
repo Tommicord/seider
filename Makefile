@@ -19,159 +19,18 @@
 
 PROGRAM        ?= seider
 SRCDIRS        ?= src
-BUILD          ?= release
 BUILD_ROOT     ?= build
 TYPE           ?= auto
-INCLUDE        ?=
-CROSS_COMPILE  ?=
 
 SRCEXTS        ?= .c
 HDREXTS        ?= .h
-DEPTH_LIMIT    ?= 16
 EXCLUDE_PATTERNS ?= $(BUILD_ROOT)/% build/% bin/% .git/% .idea/% .specs/% vendor/% third_party/% node_modules/% tools/%
-
-EXTRA_CFLAGS   ?= -fdata-sections -ffunction-sections -ffreestanding -fno-builtin -fno-stack-protector
-EXTRA_LDFLAGS  ?=
-EXTRA_LIBS     ?=
 EXE_LDFLAGS    ?=
 
-NODEP          ?=
-V              ?=
-WERROR         ?=
-SANITIZE       ?=
-LTO            ?=
+SEIDER_DIR := $(patsubst %/,%,$(dir $(abspath $(lastword $(MAKEFILE_LIST)))))
+include $(SEIDER_DIR)/Makefile.config
 
-ETAGS          ?= etags
-ETAGSFLAGS     ?=
-CTAGS          ?= ctags
-CTAGSFLAGS     ?=
-CLANG_FORMAT   ?= clang-format
-CLANG_TIDY     ?= clang-tidy
-
-ifeq ($(OS),Windows_NT)
-  PLATFORM      := Windows
-  EXE_SUFFIX    := .exe
-  SHARED_PREFIX :=
-  SHARED_SUFFIX := .dll
-else
-  UNAME_S := $(shell uname -s 2>/dev/null)
-  ifeq ($(UNAME_S),Darwin)
-    PLATFORM      := Darwin
-    EXE_SUFFIX    :=
-    SHARED_PREFIX := lib
-    SHARED_SUFFIX := .dylib
-  else
-    PLATFORM      := Linux
-    EXE_SUFFIX    :=
-    SHARED_PREFIX := lib
-    SHARED_SUFFIX := .so
-  endif
-endif
-
-# Use cmd.exe on Windows and the system shell everywhere else. Forcing cmd.exe
-# keeps behavior identical whether or not Git/MSYS sh.exe happens to be on
-# PATH (GNU make would otherwise choose sh.exe and skip the shell for simple
-# recipe lines, which breaks built-ins such as echo).
-ifeq ($(PLATFORM),Windows)
-  SHELL      := cmd.exe
-  SHELL_KIND := cmd
-else
-  SHELL_KIND := posix
-endif
-
-ifeq ($(SHELL_KIND),cmd)
-  WINPATH = $(subst /,\,$(1))
-  MKDIR_P = mkdir "$(call WINPATH,$(patsubst %/,%,$(1)))" 2>NUL & exit /b 0
-  RMDIR   = if exist "$(call WINPATH,$(1))" rmdir /S /Q "$(call WINPATH,$(1))"
-  RM_FILES = del /Q /F $(foreach f,$(1),"$(call WINPATH,$(f))") 2>NUL & exit /b 0
-  RUN_CMD = "$(call WINPATH,$(BIN))"
-  HAVE_CLANG_FORMAT := $(shell where clang-format >NUL 2>NUL && echo yes)
-  HAVE_CLANG_TIDY   := $(shell where clang-tidy >NUL 2>NUL && echo yes)
-  HAVE_ETAGS        := $(shell where etags >NUL 2>NUL && echo yes)
-  HAVE_CTAGS        := $(shell where ctags >NUL 2>NUL && echo yes)
-  BLANK_LINE         = @echo.
-  ECHO_OPEN          =
-  ECHO_CLOSE         =
-else
-  MKDIR_P = mkdir -p "$(1)"
-  RMDIR   = rm -rf "$(1)"
-  RM_FILES = rm -f $(1)
-  RUN_CMD = ./$(BIN)
-  HAVE_CLANG_FORMAT := $(shell command -v clang-format >/dev/null 2>&1 && echo yes)
-  HAVE_CLANG_TIDY   := $(shell command -v clang-tidy >/dev/null 2>&1 && echo yes)
-  HAVE_ETAGS        := $(shell command -v etags >/dev/null 2>&1 && echo yes)
-  HAVE_CTAGS        := $(shell command -v ctags >/dev/null 2>&1 && echo yes)
-  BLANK_LINE         = @echo
-  ECHO_OPEN          = "
-  ECHO_CLOSE         = "
-endif
-
-ifeq ($(origin CC),default)
-  ifeq ($(PLATFORM),Darwin)
-    CC := $(CROSS_COMPILE)clang
-  else
-    CC := $(CROSS_COMPILE)gcc
-  endif
-endif
-ifeq ($(origin AR),default)
-  AR := $(CROSS_COMPILE)ar
-endif
-
-BUILD_ROOT := $(patsubst %/,%,$(BUILD_ROOT))
-
-ifeq ($(strip $(BUILD_ROOT)),)
-  $(error BUILD_ROOT must not be empty)
-endif
-ifneq ($(filter-out . .. /,$(BUILD_ROOT)),$(BUILD_ROOT))
-  $(error BUILD_ROOT must be a dedicated directory, not $(BUILD_ROOT))
-endif
-ifneq ($(findstring ..,$(BUILD_ROOT)),)
-  $(error BUILD_ROOT must not contain ..)
-endif
-ifeq ($(abspath $(BUILD_ROOT)),$(CURDIR))
-  $(error BUILD_ROOT must not be the project root)
-endif
-
-ifeq ($(filter $(BUILD),release debug),)
-  $(error BUILD must be release or debug)
-endif
-ifeq ($(BUILD),debug)
-  OPT := -O0 -g3 -DDEBUG -fno-omit-frame-pointer
-else
-  OPT := -O2 -DNDEBUG
-endif
-
-WARNINGS := -Wall -Wextra -Wpedantic
-ifeq ($(WERROR),1)
-  WARNINGS += -Werror
-endif
-
-CFLAGS ?= -std=c17 $(OPT) $(WARNINGS)
-
-ifeq ($(SANITIZE),1)
-  ifeq ($(PLATFORM),Windows)
-    $(warning SANITIZE=1 is not supported on MinGW; ignoring)
-  else
-    SAN_FLAGS := -fsanitize=address,undefined -fno-omit-frame-pointer
-  endif
-endif
-ifeq ($(LTO),1)
-  LTO_FLAGS := -flto
-endif
-
-ifeq ($(PLATFORM),Darwin)
-  PLATFORM_LDFLAGS := -Wl,-dead_strip
-else
-  PLATFORM_LDFLAGS := -Wl,--gc-sections
-endif
-
-# rwildcard(root, pattern) returns matching files at any depth. The depth
-# limit prevents pathological trees or symlink loops from hanging make.
-rwildcard = $(call rwildcard_d,$(1),$(2),)
-rwildcard_d = $(foreach d,$(wildcard $(1)*),\
-  $(if $(wildcard $(d)/.),\
-    $(if $(filter $(DEPTH_LIMIT),$(words $(3))),,$(call rwildcard_d,$(d)/,$(2),$(3) x)),)\
-  $(filter $(subst *,%,$(2)),$(d)))
+$(eval $(call validate_build_root,BUILD_ROOT))
 
 ifeq ($(strip $(SRCDIRS)),)
   SRC_ROOTS := .
@@ -193,15 +52,11 @@ TOP_DIRS := $(sort $(foreach f,$(SOURCES) $(HEADERS),$(firstword $(subst /, ,$(f
 TOP_DIRS := $(foreach d,$(TOP_DIRS),$(if $(wildcard $(d)/.),$(d)))
 INCLUDE_DIRS := $(sort $(SRC_ROOTS) $(TOP_DIRS) $(dir $(HEADERS)) $(wildcard include))
 override CPPFLAGS += $(addprefix -I,$(INCLUDE_DIRS))
-ifneq ($(strip $(INCLUDE)),)
-  override CPPFLAGS += $(addprefix -I,$(INCLUDE))
-endif
 
 DEFAULT_MAIN := $(firstword $(wildcard $(addsuffix /main.c,$(SRC_ROOTS))))
 
 MAIN_RE_WIN   := \<main[ (]
 MAIN_RE_POSIX := (^|[[:space:]])(int|void)[[:space:]]+main[[:space:]]*[(]
-normalize_paths = $(patsubst ./%,%,$(strip $(subst ",,$(subst \,/,$(1)))))
 
 DETECTED_MAINS :=
 ifneq ($(strip $(SOURCES)),)
@@ -233,7 +88,7 @@ ifeq ($(TYPE),auto)
   endif
 endif
 
-OBJDIR := $(BUILD_ROOT)/$(BUILD)/obj/$(TYPE)
+OBJ_DIR := $(BUILD_ROOT)/$(BUILD)/obj/$(TYPE)
 BINDIR := $(BUILD_ROOT)/$(BUILD)/bin
 LIBDIR := $(BUILD_ROOT)/$(BUILD)/lib
 BIN    := $(BINDIR)/$(PROGRAM)$(EXE_SUFFIX)
@@ -265,19 +120,11 @@ else
   TYPE_CFLAGS    :=
 endif
 
-OBJS          := $(addprefix $(OBJDIR)/,$(SOURCES:.c=.o))
-MAIN_OBJS     := $(addprefix $(OBJDIR)/,$(MAIN_SRCS:.c=.o))
+OBJS          := $(addprefix $(OBJ_DIR)/,$(SOURCES:.c=.o))
+MAIN_OBJS     := $(addprefix $(OBJ_DIR)/,$(MAIN_SRCS:.c=.o))
 MAIN_ALL_SRCS := $(sort $(DETECTED_MAINS) $(MAIN_SRCS))
-MAIN_ALL_OBJS := $(addprefix $(OBJDIR)/,$(MAIN_ALL_SRCS:.c=.o))
+MAIN_ALL_OBJS := $(addprefix $(OBJ_DIR)/,$(MAIN_ALL_SRCS:.c=.o))
 COMMON_OBJS   := $(filter-out $(MAIN_ALL_OBJS),$(OBJS))
-
-ifeq ($(NODEP),yes)
-  DEPFLAGS :=
-  DEPS     :=
-else
-  DEPFLAGS = -MMD -MP -MF $(@:.o=.d) -MT $@
-  DEPS     := $(OBJS:.o=.d)
-endif
 
 ifeq ($(strip $(SOURCES)),)
   TARGETS :=
@@ -299,54 +146,40 @@ else
   endif
 endif
 
-COMPILE_FLAGS = $(CFLAGS) $(EXTRA_CFLAGS) $(TYPE_CFLAGS) $(SAN_FLAGS) $(LTO_FLAGS) $(CPPFLAGS)
 LINK_FLAGS    = $(CFLAGS) $(EXTRA_CFLAGS) $(SAN_FLAGS) $(LTO_FLAGS) $(LDFLAGS) $(PLATFORM_LDFLAGS) $(EXTRA_LDFLAGS)
 LINK_LIBS     = $(EXTRA_LIBS) $(LDLIBS)
 ALL_SOURCES   := $(SOURCES) $(HEADERS)
+SOURCE_LOCATION := under $(SRCDIRS)
 
-Q := $(if $(strip $(V)),,@)
-
-define NL
-endef
+ifeq ($(TYPE),static)
+  STATIC_LIB := $(LIB)
+  STATIC_LIB_OBJS := $(COMMON_OBJS)
+endif
 
 SETEST_DIR := tools/setest
+LIBS_DIR := lib
 TOOLS_DIRS := $(sort $(patsubst tools/%/Makefile,%,$(wildcard tools/*/Makefile)))
 
-.DEFAULT_GOAL := all
-.SUFFIXES:
-.DELETE_ON_ERROR:
+include $(SEIDER_ROOT)/Makefile.build
 
 .PHONY: all objs run clean distclean help show tags ctags fmt fmt-check lint \
-        debug release size check-main check-lib test tools
-
-$(OBJDIR)/%.o: %.c
-	@-$(call MKDIR_P,$(dir $@))
-	$(Q)$(CC) $(COMPILE_FLAGS) $(DEPFLAGS) -c $< -o $@
+        debug release size check-main check-lib test libs tools
 
 $(BIN): $(MAIN_OBJS) $(COMMON_OBJS)
 	@-$(call MKDIR_P,$(dir $@))
 	$(Q)$(CC) $(LINK_FLAGS) $^ -o $@ $(EXE_LDFLAGS) $(LINK_LIBS)
 	@echo $(ECHO_OPEN)Built $@$(ECHO_CLOSE)
 
-ifneq ($(strip $(LIB)),)
+ifeq ($(TYPE),shared)
 $(LIB): $(COMMON_OBJS)
 	@-$(call MKDIR_P,$(dir $@))
-ifeq ($(TYPE),static)
-	$(Q)$(AR) rcs $@ $^
-else
 	$(Q)$(CC) $(SHARED_LDFLAGS) $(LINK_FLAGS) $^ -o $@ $(LINK_LIBS)
-endif
 	@echo $(ECHO_OPEN)Built $@$(ECHO_CLOSE)
 endif
 
-all: $(TARGETS)
 ifeq ($(strip $(SOURCES)),)
-	@echo $(ECHO_OPEN)No .c sources found under $(SRCDIRS).$(ECHO_CLOSE)
-endif
-
-objs: $(OBJS)
-ifeq ($(strip $(SOURCES)),)
-	@echo $(ECHO_OPEN)No .c sources found under $(SRCDIRS).$(ECHO_CLOSE)
+all: no-c-sources
+objs: no-c-sources
 endif
 
 run: all
@@ -365,9 +198,20 @@ clean:
 ifneq ($(wildcard $(SETEST_DIR)/Makefile),)
 	@$(MAKE) --no-print-directory -C $(SETEST_DIR) clean
 endif
+ifneq ($(wildcard $(LIBS_DIR)/Makefile),)
+	@$(MAKE) --no-print-directory -C $(LIBS_DIR) clean
+endif
 
 test:
 	@$(MAKE) --no-print-directory -C $(SETEST_DIR) test
+
+libs:
+ifneq ($(wildcard $(LIBS_DIR)/Makefile),)
+	@$(MAKE) --no-print-directory -C $(LIBS_DIR) all
+else
+	@echo $(ECHO_OPEN)ERROR: $(LIBS_DIR)/Makefile not found.$(ECHO_CLOSE)
+	@exit 1
+endif
 
 tools:
 ifeq ($(strip $(TOOLS_DIRS)),)
@@ -379,56 +223,6 @@ endif
 
 distclean: clean
 	@-$(call RM_FILES,TAGS tags)
-
-tags:
-ifeq ($(strip $(ALL_SOURCES)),)
-	@echo $(ECHO_OPEN)No sources or headers found.$(ECHO_CLOSE)
-else ifeq ($(strip $(HAVE_ETAGS)),)
-	@echo $(ECHO_OPEN)etags not found. Install Emacs or add etags to PATH.$(ECHO_CLOSE)
-	@exit 1
-else
-	$(Q)$(ETAGS) $(ETAGSFLAGS) $(ALL_SOURCES)
-endif
-
-ctags:
-ifeq ($(strip $(ALL_SOURCES)),)
-	@echo $(ECHO_OPEN)No sources or headers found.$(ECHO_CLOSE)
-else ifeq ($(strip $(HAVE_CTAGS)),)
-	@echo $(ECHO_OPEN)ctags not found. Install Universal Ctags or add ctags to PATH.$(ECHO_CLOSE)
-	@exit 1
-else
-	$(Q)$(CTAGS) $(CTAGSFLAGS) $(ALL_SOURCES)
-endif
-
-fmt:
-ifeq ($(strip $(SOURCES)$(HEADERS)),)
-	@echo $(ECHO_OPEN)No sources or headers found.$(ECHO_CLOSE)
-else ifeq ($(strip $(HAVE_CLANG_FORMAT)),)
-	@echo $(ECHO_OPEN)clang-format not found. Install LLVM and add it to PATH.$(ECHO_CLOSE)
-	@exit 1
-else
-	$(Q)$(CLANG_FORMAT) -i $(SOURCES) $(HEADERS)
-endif
-
-fmt-check:
-ifeq ($(strip $(SOURCES)$(HEADERS)),)
-	@echo $(ECHO_OPEN)No sources or headers found.$(ECHO_CLOSE)
-else ifeq ($(strip $(HAVE_CLANG_FORMAT)),)
-	@echo $(ECHO_OPEN)clang-format not found. Install LLVM and add it to PATH.$(ECHO_CLOSE)
-	@exit 1
-else
-	$(Q)$(CLANG_FORMAT) --dry-run --Werror $(SOURCES) $(HEADERS)
-endif
-
-lint:
-ifeq ($(strip $(SOURCES)),)
-	@echo $(ECHO_OPEN)No sources found.$(ECHO_CLOSE)
-else ifeq ($(strip $(HAVE_CLANG_TIDY)),)
-	@echo $(ECHO_OPEN)clang-tidy not found. Install LLVM and add it to PATH.$(ECHO_CLOSE)
-	@exit 1
-else
-	$(Q)$(CLANG_TIDY) $(SOURCES) -- $(COMPILE_FLAGS)
-endif
 
 debug:
 	@$(MAKE) --no-print-directory BUILD=debug
@@ -479,6 +273,7 @@ help:
 	@echo $(ECHO_OPEN)  run            Build and run the executable$(ECHO_CLOSE)
 	@echo $(ECHO_OPEN)  size           Show executable section sizes$(ECHO_CLOSE)
 	@echo $(ECHO_OPEN)  test           Build and run all test suites$(ECHO_CLOSE)
+	@echo $(ECHO_OPEN)  libs           Build libraries under lib/$(ECHO_CLOSE)
 	@echo $(ECHO_OPEN)  tools          Run every tool subdirectory Makefile$(ECHO_CLOSE)
 	@echo $(ECHO_OPEN)  clean          Remove build artifacts$(ECHO_CLOSE)
 	@echo $(ECHO_OPEN)  distclean      clean plus editor tags$(ECHO_CLOSE)
@@ -536,6 +331,3 @@ show:
 	@echo $(ECHO_OPEN)CLANG_TIDY: $(if $(HAVE_CLANG_TIDY),yes,no)$(ECHO_CLOSE)
 	@echo $(ECHO_OPEN)ETAGS: $(if $(HAVE_ETAGS),yes,no)$(ECHO_CLOSE)
 	@echo $(ECHO_OPEN)CTAGS: $(if $(HAVE_CTAGS),yes,no)$(ECHO_CLOSE)
-ifneq ($(strip $(DEPS)),)
--include $(DEPS)
-endif

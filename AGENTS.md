@@ -115,7 +115,7 @@ types or macros it provides are actually needed, and never include or call a hos
 
 Match the surrounding naming and conventions, use descriptive names and full words rather than cryptic abbreviations, and keep functions and control
 flow simple and explicit. Prefer early returns, and skip abstractions or single-use helpers that make the code harder to follow than the code they
-replace.
+replace. Macros in SCREAMING_SNAKE_CASE, everything else (including file names) in snake_case
 
 Comments explain the non-obvious *why*: invariants, ordering constraints, or temporary workarounds. Do not restate what the code does, narrate change
 history, or mention the agent conversation or iteration history in comments, commits, or documentation.
