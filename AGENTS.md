@@ -82,7 +82,8 @@ Compiler flags belong to the Makefile, not to a local invocation: C17 with `-Wal
 ## Writing C
 
 The code must stay valid under `-ffreestanding` and portable across GCC and Clang on Linux, macOS, and Windows (MinGW-w64). Write standard C17 only:
-no compiler extensions, no POSIX-only behavior, and no undefined behavior.
+no compiler extensions, no POSIX-only behavior, no typedef struct/enum/union, and no undefined behavior. Header files guards must start and end with double underscore
+for preventing collisions.
 
 ### Memory and buffers
 

@@ -1,28 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
 
-# Seider test suite orchestrator
-#
-# Discovers immediate subdirectories that contain a Makefile, sorted by name,
-# and invokes each suite's all, test and clean targets in turn.
-#
-# Suite contract (exported to every suite Makefile):
-#   TOP_DIR            repository root (absolute)
-#   SETEST_DIR         tools/setest (absolute)
-#   SETEST_BUILD_ROOT  tools/setest/build (absolute)
-#   SETEST_BUILD_DIR   $(SETEST_BUILD_ROOT)/$(BUILD)
-#   SETEST_BIN_DIR     $(SETEST_BUILD_DIR)/bin
-#   SETEST_OBJ_DIR     $(SETEST_BUILD_DIR)/obj
-#   CC, AR, CROSS_COMPILE, PLATFORM, SHELL_KIND
-#   BUILD, EXE_SUFFIX, WERROR, SANITIZE, LTO, V
-#   CFLAGS, CPPFLAGS, LDFLAGS, LDLIBS
-#   EXTRA_CFLAGS, EXTRA_LDFLAGS, EXTRA_LIBS
-#   SAN_FLAGS, LTO_FLAGS, PLATFORM_LDFLAGS
-#
-# A suite derives SUITE := $(notdir $(CURDIR)) and builds its test binary at
-# $(SETEST_BIN_DIR)/$(SUITE)$(EXE_SUFFIX). Suites provide all, test and clean
-# and must also work when run directly from their folder. Each suite command
-# runs as its own recipe line so make stops at the first failure.
-
 SETEST_DIR := $(patsubst %/,%,$(dir $(abspath $(lastword $(MAKEFILE_LIST)))))
 include $(abspath $(SETEST_DIR)/../../Makefile.config)
 

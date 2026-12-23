@@ -1,12 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
 
-# Seider library build and orchestrator
-#
-# Compiles .c files directly in lib/ into a static archive at
-# build/<build>/lib/libseider.a, then invokes every immediate subdirectory
-# that contains a Makefile (such as lib/setest). Subdirectories are not
-# scanned for the libseider.a archive itself.
-
 LIB_DIR := $(patsubst %/,%,$(dir $(abspath $(lastword $(MAKEFILE_LIST)))))
 include $(abspath $(LIB_DIR)/../Makefile.config)
 

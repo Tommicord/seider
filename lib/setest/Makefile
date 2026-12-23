@@ -1,11 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
 
-# Seider setest library build
-#
-# Compiles .c files directly in this directory into a static archive at
-# build/<build>/lib/libseider-setest.a. Subdirectories are not scanned.
-# Headers directly in this directory are tracked through Makefile.build.
-
 SETEST_LIB_DIR := $(patsubst %/,%,$(dir $(abspath $(lastword $(MAKEFILE_LIST)))))
 include $(abspath $(SETEST_LIB_DIR)/../../Makefile.config)
 
