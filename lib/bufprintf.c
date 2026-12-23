@@ -314,12 +314,12 @@ static double bits_to_double(uint64_t bits) {
 
 static double make_infinity(void) {
     union {
-        uint64_t uint64;
+        uint64_t as_uint;
         double   as_double;
-    } cnvt;
+    } converter;
 
-    cnvt.uint64 = 0x7ff0000000000000ULL;
-    return cnvt.as_double;
+    converter.as_uint = 0x7ff0000000000000ULL;
+    return converter.as_double;
 }
 
 static double make_nan(void) {
