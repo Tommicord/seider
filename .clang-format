@@ -58,7 +58,7 @@ TabWidth: 4
 
 IncludeBlocks: Preserve
 IndentGotoLabels: NoIndent
-IndentPPDirectives: None
+IndentPPDirectives: AfterHash
 IndentWrappedFunctionNames: false
 JavaScriptQuotes: Leave
 JavaScriptWrapImports: true

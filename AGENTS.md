@@ -30,12 +30,12 @@ Guessing is worse than pausing here. A wrong guess in this codebase produces a p
 
 These constraints are what make the product what it is. They are not style preferences, and none of them bends to make a task pass.
 
-| Constraint | What it means in practice |
-|---|---|
-| Freestanding C17 | Builds under `-ffreestanding` and `-fnostdlib`: no libc, hosted runtime, or system library, and no hosted functions like `memcpy`, `memset`, `strlen`, `printf`, or `qsort`. |
-| No heap | No `malloc`, `calloc`, `realloc`, `free`, `strdup`, or any wrapper, and no hand-written allocator. Work from stack storage and streaming passes over the input buffer. |
-| Deterministic analysis | Same inputs yield identical results, ordering, and fingerprints. An unavailable input or adapter is `skipped`, never `clean` or passed; nothing emits a `safe` verdict. |
-| Local-first and static | The core does not execute repository code, access the network by default, or upload source. Adapters stay external binaries, invoked only when configured, never bundled. |
+| Constraint             | What it means in practice                                                                                                                                                    |
+| ---------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Freestanding C17       | Builds under `-ffreestanding` and `-fnostdlib`: no libc, hosted runtime, or system library, and no hosted functions like `memcpy`, `memset`, `strlen`, `printf`, or `qsort`. |
+| No heap                | No `malloc`, `calloc`, `realloc`, `free`, `strdup`, or any wrapper, and no hand-written allocator. Work from stack storage and streaming passes over the input buffer.       |
+| Deterministic analysis | Same inputs yield identical results, ordering, and fingerprints. An unavailable input or adapter is `skipped`, never `clean` or passed; nothing emits a `safe` verdict.      |
+| Local-first and static | The core does not execute repository code, access the network by default, or upload source. Adapters stay external binaries, invoked only when configured, never bundled.    |
 
 Guardrails stay intact. Tests, baselines, suppressions, scanner configuration, lint rules, compiler warnings, and CI or security checks are never
 deleted, weakened, disabled, or bypassed to make a change appear to pass; fix the root cause instead.
@@ -69,15 +69,15 @@ Compiler flags belong to the Makefile, not to a local invocation: C17 with `-Wal
 `-ffreestanding -fno-builtin -fno-stack-protector -fdata-sections -ffunction-sections`, `-O2 -DNDEBUG` in release, and
 `-O0 -g3 -DDEBUG -fno-omit-frame-pointer` in debug. If a build needs different flags, change the Makefile rather than passing them by hand.
 
-| Variable | Effect |
-|---|---|
-| `WERROR=1` | Treat compiler warnings as errors. |
-| `SANITIZE=1` | Enable ASan and UBSan on Linux and macOS; ignored on MinGW. |
-| `LTO=1` | Enable link-time optimization. |
-| `TYPE=static`, `TYPE=shared` | Build a library instead of the executable. |
-| `MAIN_SRCS=path/to/main.c` | Select the executable entry point. |
-| `V=1` | Print full commands. |
-| `CC=clang`, `CROSS_COMPILE=...` | Select the toolchain. |
+| Variable                        | Effect                                                      |
+| ------------------------------- | ----------------------------------------------------------- |
+| `WERROR=1`                      | Treat compiler warnings as errors.                          |
+| `SANITIZE=1`                    | Enable ASan and UBSan on Linux and macOS; ignored on MinGW. |
+| `LTO=1`                         | Enable link-time optimization.                              |
+| `TYPE=static`, `TYPE=shared`    | Build a library instead of the executable.                  |
+| `MAIN_SRCS=path/to/main.c`      | Select the executable entry point.                          |
+| `V=1`                           | Print full commands.                                        |
+| `CC=clang`, `CROSS_COMPILE=...` | Select the toolchain.                                       |
 
 ## Writing C
 
@@ -109,7 +109,7 @@ strict-aliasing violations.
 ### Headers
 
 Project headers stay free of include dependencies. A `.h` file must not include compiler or standard headers such as `stdint.h`, `stddef.h`, or
-`stdbool.h`, and every `#include` directive belongs in a `.c` file. In a `.c` file, include a compiler-provided header only when the freestanding
+`stdbool.h`, only allowed including project headers, and every `#include` directive belongs in a `.c` file. In a `.c` file, include a compiler-provided header only when the freestanding
 types or macros it provides are actually needed, and never include or call a hosted libc API.
 
 ### Style and comments
@@ -118,7 +118,7 @@ Match the surrounding naming and conventions, use descriptive names and full wor
 flow simple and explicit. Prefer early returns, and skip abstractions or single-use helpers that make the code harder to follow than the code they
 replace. Macros in SCREAMING_SNAKE_CASE, everything else (including file names) in snake_case
 
-Comments explain the non-obvious *why*: invariants, ordering constraints, or temporary workarounds. Do not restate what the code does, narrate change
+Comments explain the non-obvious _why_: invariants, ordering constraints, or temporary workarounds. Do not restate what the code does, narrate change
 history, or mention the agent conversation or iteration history in comments, commits, or documentation.
 
 Formatting is not a matter of taste here. `.clang-format` (LLVM-based, 4-space indent, 120 columns) and `.clang-tidy` define the result, and
