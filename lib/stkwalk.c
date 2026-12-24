@@ -65,6 +65,12 @@ typedef union {
 #    define STKWALK_ARCH_AARCH64 0
 #endif
 
+#if defined(__BYTE_ORDER__) && defined(__ORDER_BIG_ENDIAN__) && __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
+#    define STKWALK_BIG_ENDIAN 1
+#else
+#    define STKWALK_BIG_ENDIAN 0
+#endif
+
 #if STKWALK_ARCH_X86_64 || STKWALK_ARCH_AARCH64
 #    define STKWALK_FP_WALK 1
 #else
@@ -165,21 +171,41 @@ static size_t wrapping_sub(size_t a, size_t b) { return a - b; }
 
 static size_t wrapping_mul(size_t a, size_t b) { return a * b; }
 
-static size_t read_u16_le(const u8 *p) { return (size_t) p[0] | ((size_t) p[1] << 8); }
+static size_t read_u16(const u8 *p) {
+#    if STKWALK_BIG_ENDIAN
+    return ((size_t) p[0] << 8) | (size_t) p[1];
+#    else
+    return (size_t) p[0] | ((size_t) p[1] << 8);
+#    endif
+}
 
-static size_t read_u32_le(const u8 *p) {
+static size_t read_u32(const u8 *p) {
+#    if STKWALK_BIG_ENDIAN
+    return ((size_t) p[0] << 24) | ((size_t) p[1] << 16) | ((size_t) p[2] << 8) | (size_t) p[3];
+#    else
     return (size_t) p[0] | ((size_t) p[1] << 8) | ((size_t) p[2] << 16) | ((size_t) p[3] << 24);
+#    endif
 }
 #endif
 
-#if STKWALK_ELF || STKWALK_APPLE_UNWIND || STKWALK_WINDOWS_UNWIND
-static u64 read_u64_le(const u8 *p) {
+#if STKWALK_ELF || STKWALK_APPLE_UNWIND
+static u64 read_u64(const u8 *p) {
+#    if STKWALK_BIG_ENDIAN
+    return ((u64) p[0] << 56) | ((u64) p[1] << 48) | ((u64) p[2] << 40) | ((u64) p[3] << 32) | ((u64) p[4] << 24) |
+           ((u64) p[5] << 16) | ((u64) p[6] << 8) | (u64) p[7];
+#    else
     return (u64) p[0] | ((u64) p[1] << 8) | ((u64) p[2] << 16) | ((u64) p[3] << 24) | ((u64) p[4] << 32) |
            ((u64) p[5] << 40) | ((u64) p[6] << 48) | ((u64) p[7] << 56);
+#    endif
 }
 #endif
 
 #if STKWALK_WINDOWS_UNWIND
+static u64 read_u64_le(const u8 *p) {
+    return (u64) p[0] | ((u64) p[1] << 8) | ((u64) p[2] << 16) | ((u64) p[3] << 24) | ((u64) p[4] << 32) |
+           ((u64) p[5] << 40) | ((u64) p[6] << 48) | ((u64) p[7] << 56);
+}
+
 static void write_u64_le(u8 *p, u64 value) {
     p[0] = (u8) (value & 0xffu);
     p[1] = (u8) ((value >> 8) & 0xffu);
@@ -218,7 +244,8 @@ extern int mincore(void *addr, size_t length, unsigned char *vec);
 extern int getpagesize(void);
 #endif
 
-#if STKWALK_NEEDS_MEMORY
+#if STKWALK_ELF || STKWALK_APPLE_UNWIND || (STKWALK_WINDOWS_UNWIND && !STKWALK_ARCH_AARCH64) ||                        \
+        (!STKWALK_WINDOWS_UNWIND && STKWALK_FP_WALK)
 static int is_readable(size_t addr) {
 #    if STKWALK_UNIX
     int           pagesize = getpagesize();
@@ -236,16 +263,25 @@ static int is_readable(size_t addr) {
     return (resident & 1) != 0;
 #    elif STKWALK_WINDOWS
     const u32                               mem_commit = 0x1000u;
-    const u32                               page_noaccess = 0x01u;
+    const u32                               page_readonly = 0x02u;
+    const u32                               page_readwrite = 0x04u;
+    const u32                               page_writecopy = 0x08u;
+    const u32                               page_execute_read = 0x20u;
+    const u32                               page_execute_readwrite = 0x40u;
+    const u32                               page_execute_writecopy = 0x80u;
     const u32                               page_guard = 0x100u;
     struct stkwalk_memory_basic_information info;
     size_t                                  written;
+    u32                                     protection;
     zero_bytes(&info, sizeof(info));
     written = VirtualQuery((const void *) addr, &info, sizeof(info));
-    if (written == 0 || info.state != mem_commit) {
+    if (written == 0 || info.state != mem_commit || (info.protect & page_guard) != 0) {
         return 0;
     }
-    return (info.protect & (page_noaccess | page_guard)) == 0;
+    protection = info.protect & 0xffu;
+    return protection == page_readonly || protection == page_readwrite || protection == page_writecopy ||
+           protection == page_execute_read || protection == page_execute_readwrite ||
+           protection == page_execute_writecopy;
 #    else
     (void) addr;
     return 0;
@@ -334,13 +370,17 @@ static int capture_current(unwind_state_t *state) {
 }
 #endif
 
-#if STKWALK_NEEDS_MEMORY
+#if STKWALK_SHARED_WALK
 static int fp_step(unwind_state_t *state) {
 #    if STKWALK_ARCH_X86_64 || STKWALK_ARCH_AARCH64
 #        if STKWALK_ARCH_AARCH64
     const size_t fp_index = 29;
+    const size_t sp_index = 31;
+    const size_t ret_index = 30;
 #        else
     const size_t fp_index = 6;
+    const size_t sp_index = 7;
+    const size_t ret_index = 16;
 #        endif
     size_t fp = state->regs.gpr[fp_index];
     size_t sp = state->sp;
@@ -364,6 +404,8 @@ static int fp_step(unwind_state_t *state) {
         return 0;
     }
     state->regs.gpr[fp_index] = next_fp;
+    state->regs.gpr[sp_index] = next_sp;
+    state->regs.gpr[ret_index] = next_ip;
     state->regs.ip = next_ip;
     state->sp = next_sp;
     return 1;
@@ -513,7 +555,7 @@ static int sr_u16(slice_reader_t *r, u16 *out) {
         return 0;
     }
     p = r->data + r->pos;
-    *out = (u16) read_u16_le(p);
+    *out = (u16) read_u16(p);
     r->pos += 2;
     return 1;
 }
@@ -524,7 +566,7 @@ static int sr_u32(slice_reader_t *r, u32 *out) {
         return 0;
     }
     p = r->data + r->pos;
-    *out = (u32) read_u32_le(p);
+    *out = (u32) read_u32(p);
     r->pos += 4;
     return 1;
 }
@@ -535,7 +577,7 @@ static int sr_u64(slice_reader_t *r, u64 *out) {
         return 0;
     }
     p = r->data + r->pos;
-    *out = read_u64_le(p);
+    *out = read_u64(p);
     r->pos += 8;
     return 1;
 }
@@ -718,7 +760,7 @@ static int sr_read_encoded(slice_reader_t *r, u8 enc, size_t field_addr, size_t 
         if (r->pos > r->len) {
             return 0;
         }
-        rem = r->pos % align;
+        rem = sr_addr(r) % align;
         if (rem != 0) {
             size_t skip = align - rem;
             if (skip > r->len - r->pos) {
@@ -738,14 +780,11 @@ static int sr_read_encoded(slice_reader_t *r, u8 enc, size_t field_addr, size_t 
         case 0x10:
             value = wrapping_add(raw, field_addr);
             break;
-        case 0x20:
-            value = raw;
-            break;
         case 0x30:
+            if (r->datarel_base == 0) {
+                return 0;
+            }
             value = wrapping_add(raw, r->datarel_base);
-            break;
-        case 0x40:
-            value = raw;
             break;
         case 0x50:
             value = raw;
@@ -792,7 +831,9 @@ static int parse_cie(slice_reader_t *r, size_t entry_end, cie_t *out) {
         if (!sr_u8(r, &address_size) || !sr_u8(r, &segment_size)) {
             return 0;
         }
-        (void) segment_size;
+        if (segment_size != 0) {
+            return 0;
+        }
     }
     if (!sr_uleb(r, &code_factor) || !sr_sleb(r, &data_factor) || !sr_uleb(r, &ret_reg_u64)) {
         return 0;
@@ -961,10 +1002,10 @@ static int fde_contains(const fde_t *fde, size_t ip) {
         return 0;
     }
     start = fde->initial_location;
-    end = wrapping_add(start, fde->address_range);
-    if (end < start) {
-        return ip >= start;
+    if (fde->address_range > STKWALK_SIZE_MAX - start) {
+        return 0;
     }
+    end = start + fde->address_range;
     return ip >= start && ip < end;
 }
 
@@ -976,7 +1017,7 @@ static int entry_offsets(size_t entry_start, const u8 *data, size_t data_len, si
     if (entry_start > data_len || data_len - entry_start < 4) {
         return 0;
     }
-    first = (u32) read_u32_le(data + entry_start);
+    first = (u32) read_u32(data + entry_start);
     if (first == 0xffffffffu) {
         size_t after_length;
         u64    len64;
@@ -988,7 +1029,7 @@ static int entry_offsets(size_t entry_start, const u8 *data, size_t data_len, si
         if (data_len - after_length < 8) {
             return 0;
         }
-        len64 = read_u64_le(data + after_length);
+        len64 = read_u64(data + after_length);
         if (len64 == 0 || len64 > (u64) STKWALK_MAX_ENTRY_LEN) {
             return 0;
         }
@@ -999,7 +1040,7 @@ static int entry_offsets(size_t entry_start, const u8 *data, size_t data_len, si
         if (end - body < 8) {
             return 0;
         }
-        id = read_u64_le(data + body);
+        id = read_u64(data + body);
         *body_out = body;
         *end_out = end;
         *is_cie_out = id == 0;
@@ -1017,7 +1058,7 @@ static int entry_offsets(size_t entry_start, const u8 *data, size_t data_len, si
     }
     *body_out = body;
     *end_out = end;
-    *is_cie_out = read_u32_le(data + body) == 0;
+    *is_cie_out = read_u32(data + body) == 0;
     return 1;
 }
 
@@ -1027,7 +1068,7 @@ static int scan_eh_frame(const u8 *data, size_t data_len, size_t base, size_t da
         size_t body;
         size_t end;
         int    is_cie;
-        if (read_u32_le(data + off) == 0) {
+        if (read_u32(data + off) == 0) {
             break;
         }
         if (!entry_offsets(off, data, data_len, &body, &end, &is_cie)) {
@@ -1040,25 +1081,27 @@ static int scan_eh_frame(const u8 *data, size_t data_len, size_t base, size_t da
             slice_reader_t idr;
             slice_reader_t cr;
             slice_reader_t fr;
-            u32            cie_ptr;
+            size_t         cie_ptr;
             size_t         cie_ptr_field = body;
             size_t         cie_start;
             size_t         cie_body;
             size_t         cie_end;
             int            cie_is_cie;
             size_t         id_size;
+            size_t         ptr_size;
             cie_t          cie;
             fde_t          fde;
             sr_init(&idr, data, data_len, base, datarel_base);
             idr.pos = body;
-            if (!sr_u32(&idr, &cie_ptr)) {
+            ptr_size = read_u32(data + off) == 0xffffffffu ? 8u : 4u;
+            if (!sr_usize_native(&idr, (u8) ptr_size, &cie_ptr)) {
                 break;
             }
-            if ((size_t) cie_ptr > cie_ptr_field) {
+            if (cie_ptr > cie_ptr_field) {
                 off = end;
                 continue;
             }
-            cie_start = cie_ptr_field - (size_t) cie_ptr;
+            cie_start = cie_ptr_field - cie_ptr;
             if (!entry_offsets(cie_start, data, data_len, &cie_body, &cie_end, &cie_is_cie) || !cie_is_cie) {
                 off = end;
                 continue;
@@ -1068,7 +1111,7 @@ static int scan_eh_frame(const u8 *data, size_t data_len, size_t base, size_t da
                 off = end;
                 continue;
             }
-            id_size = read_u32_le(data + cie_start) == 0xffffffffu ? 20u : 8u;
+            id_size = read_u32(data + cie_start) == 0xffffffffu ? 20u : 8u;
             if (id_size > data_len - cie_start) {
                 off = end;
                 continue;
@@ -1079,11 +1122,11 @@ static int scan_eh_frame(const u8 *data, size_t data_len, size_t base, size_t da
                 off = end;
                 continue;
             }
-            if (body > data_len - 4) {
+            if (data_len < ptr_size || body > data_len - ptr_size) {
                 return 0;
             }
             sr_init(&fr, data, data_len, base, datarel_base);
-            fr.pos = body + 4;
+            fr.pos = body + ptr_size;
             if (!parse_fde(&fr, end, &cie, &fde)) {
                 off = end;
                 continue;
@@ -1145,8 +1188,9 @@ static int hdr_find_fde(const unwind_tables_t *tables, size_t ip, byte_view_t fr
     size_t         body;
     size_t         end;
     int            is_cie;
+    size_t         ptr_size;
     slice_reader_t idr;
-    u32            cie_ptr;
+    size_t         cie_ptr;
     size_t         cie_ptr_field;
     size_t         cie_start;
     size_t         cie_body;
@@ -1250,14 +1294,15 @@ static int hdr_find_fde(const unwind_tables_t *tables, size_t ip, byte_view_t fr
     }
     sr_init(&idr, frame.data, frame.len, frame_addr, tables->datarel_base);
     idr.pos = body;
-    if (!sr_u32(&idr, &cie_ptr)) {
+    ptr_size = read_u32(frame.data + off) == 0xffffffffu ? 8u : 4u;
+    if (!sr_usize_native(&idr, (u8) ptr_size, &cie_ptr)) {
         return 0;
     }
     cie_ptr_field = body;
-    if ((size_t) cie_ptr > cie_ptr_field) {
+    if (cie_ptr > cie_ptr_field) {
         return 0;
     }
-    cie_start = cie_ptr_field - (size_t) cie_ptr;
+    cie_start = cie_ptr_field - cie_ptr;
     if (!entry_offsets(cie_start, frame.data, frame.len, &cie_body, &cie_end, &cie_is_cie) || !cie_is_cie) {
         return 0;
     }
@@ -1265,7 +1310,7 @@ static int hdr_find_fde(const unwind_tables_t *tables, size_t ip, byte_view_t fr
     if (cie_start > frame.len || frame.len - cie_start < 4) {
         return 0;
     }
-    id_size = read_u32_le(frame.data + cie_start) == 0xffffffffu ? 20u : 8u;
+    id_size = read_u32(frame.data + cie_start) == 0xffffffffu ? 20u : 8u;
     if (id_size > frame.len - cie_start) {
         return 0;
     }
@@ -1274,11 +1319,11 @@ static int hdr_find_fde(const unwind_tables_t *tables, size_t ip, byte_view_t fr
     if (!parse_cie(&cr, cie_end, &cie)) {
         return 0;
     }
-    if (body > frame.len - 4) {
+    if (frame.len < ptr_size || body > frame.len - ptr_size) {
         return 0;
     }
     sr_init(&fr, frame.data, frame.len, frame_addr, tables->datarel_base);
-    fr.pos = body + 4;
+    fr.pos = body + ptr_size;
     if (!parse_fde(&fr, end, &cie, &fde)) {
         return 0;
     }
@@ -1814,7 +1859,11 @@ static int eval_expr(const u8 *data, size_t len, size_t base, const size_t regs[
                             return 0;
                         }
                         byte = (const volatile u8 *) (const void *) (addr + i);
+#    if STKWALK_BIG_ENDIAN
+                        v = (v << 8) | (u64) (*byte);
+#    else
                         v |= (u64) (*byte) << (8 * i);
+#    endif
                     }
                     stack[sp - 1] = (size_t) v;
                 } else if (op == 0x96u) {
@@ -1848,7 +1897,7 @@ static int expr_range_ok(size_t frame_len, size_t start, size_t end, size_t *end
 }
 
 static int exec_cfa(slice_reader_t *reader, cf_state_t *state, const cf_state_t *base_state, cf_state_t *state_stack,
-                    size_t *stack_len, u64 code_factor, i64 data_factor, u8 address_size, size_t loc_in, size_t target,
+                    size_t *stack_len, u64 code_factor, i64 data_factor, u8 fde_enc, size_t loc_in, size_t target,
                     int tracking, size_t *loc_out) {
     size_t loc = loc_in;
 
@@ -1883,11 +1932,13 @@ static int exec_cfa(slice_reader_t *reader, cf_state_t *state, const cf_state_t 
         switch (op) {
             case 0x00:
                 break;
-            case 0x01:
-                if (!sr_usize_native(reader, address_size, &loc)) {
+            case 0x01: {
+                size_t field = sr_addr(reader);
+                if (!sr_read_encoded(reader, fde_enc, field, &loc)) {
                     return 0;
                 }
                 break;
+            }
             case 0x02: {
                 u8 factor;
                 if (!sr_u8(reader, &factor)) {
@@ -2310,7 +2361,7 @@ static int cfi_step(unwind_state_t *state, const unwind_tables_t *tables, byte_v
     sr_init(&cie_reader, frame.data, fde.cie.insts_end, tables->eh_frame_addr, tables->datarel_base);
     cie_reader.pos = fde.cie.insts_off;
     if (!exec_cfa(&cie_reader, &cf, &base, state_stack, &stack_len, fde.cie.code_factor, fde.cie.data_factor,
-                  fde.cie.address_size, 0, 0, 0, &loc)) {
+                  fde.cie.fde_enc, 0, 0, 0, &loc)) {
         return CFI_RESULT_FALLBACK;
     }
     base = cf;
@@ -2318,7 +2369,7 @@ static int cfi_step(unwind_state_t *state, const unwind_tables_t *tables, byte_v
 
     fde_reader = fde.insts;
     if (!exec_cfa(&fde_reader, &cf, &base, state_stack, &stack_len, fde.cie.code_factor, fde.cie.data_factor,
-                  fde.cie.address_size, fde.initial_location, ip, 1, &loc)) {
+                  fde.cie.fde_enc, fde.initial_location, ip, 1, &loc)) {
         return CFI_RESULT_FALLBACK;
     }
     (void) loc;
@@ -2385,109 +2436,28 @@ static void elf_load_range(const elf_phdr_info_t *info, const elf_phdr_t *ph, si
     *end = wrapping_add(s, (size_t) ph->p_memsz);
 }
 
-static int elf_decode_at(const u8 *data, size_t len, u8 enc, size_t field, size_t datarel, size_t *out) {
-    size_t raw = 0;
-    size_t pos = 0;
-    size_t value;
-    if (enc == 0xffu || len == 0) {
+static int elf_range_in_readable_load(size_t bias, const elf_phdr_t *phdrs, size_t phnum, size_t addr, size_t len) {
+    size_t i;
+    if (len == 0) {
         return 0;
     }
-    switch (enc & 0x0fu) {
-        case 0x00: {
-            size_t n = sizeof(size_t);
-            size_t i;
-            if (len < n) {
-                return 0;
+    for (i = 0; i < phnum; i++) {
+        const elf_phdr_t *ph = &phdrs[i];
+        if (ph->p_type == 1u && (ph->p_flags & 4u) != 0) {
+            size_t start = wrapping_add(bias, (size_t) ph->p_vaddr);
+            size_t limit = wrapping_add(start, (size_t) ph->p_memsz);
+            if (limit > start && addr >= start && addr < limit && len <= limit - addr) {
+                return 1;
             }
-            for (i = 0; i < n; i++) {
-                raw |= (size_t) data[i] << (8 * i);
-            }
-            pos = n;
-            break;
         }
-        case 0x01: {
-            u64 v = 0;
-            u32 shift = 0;
-            for (;;) {
-                u8 b;
-                if (pos >= len) {
-                    return 0;
-                }
-                b = data[pos++];
-                v |= (u64) (b & 0x7fu) << shift;
-                if ((b & 0x80u) == 0) {
-                    break;
-                }
-                shift += 7;
-                if (shift >= 64) {
-                    return 0;
-                }
-            }
-            raw = (size_t) v;
-            break;
-        }
-        case 0x02:
-            if (len < 2) {
-                return 0;
-            }
-            raw = read_u16_le(data);
-            pos = 2;
-            break;
-        case 0x03:
-            if (len < 4) {
-                return 0;
-            }
-            raw = read_u32_le(data);
-            pos = 4;
-            break;
-        case 0x04: {
-            u64 v;
-            if (len < 8) {
-                return 0;
-            }
-            v = read_u64_le(data);
-            raw = (size_t) v;
-            pos = 8;
-            break;
-        }
-        case 0x0b: {
-            u32 v;
-            u64 extended;
-            if (len < 4) {
-                return 0;
-            }
-            v = (u32) read_u32_le(data);
-            extended = (u64) v;
-            if ((v & 0x80000000u) != 0) {
-                extended |= ~((u64) 0xffffffffu);
-            }
-            raw = (size_t) extended;
-            pos = 4;
-            break;
-        }
-        case 0x0c: {
-            u64 v;
-            if (len < 8) {
-                return 0;
-            }
-            v = read_u64_le(data);
-            raw = (size_t) v;
-            pos = 8;
-            break;
-        }
-        default:
-            return 0;
     }
-    (void) pos;
-    if ((enc & 0x70u) == 0x10u) {
-        value = wrapping_add(raw, field);
-    } else if ((enc & 0x70u) == 0x30u) {
-        value = wrapping_add(raw, datarel);
-    } else {
-        value = raw;
-    }
-    *out = value;
-    return 1;
+    return 0;
+}
+
+static int elf_decode_at(const u8 *data, size_t len, u8 enc, size_t field, size_t datarel, size_t *out) {
+    slice_reader_t r;
+    sr_init(&r, data, len, field, datarel);
+    return sr_read_encoded(&r, enc, field, out);
 }
 
 static int elf_parse_hdr_for_eh_frame(size_t hdr, size_t hdr_len, const elf_phdr_t *phdrs, size_t phnum,
@@ -2514,21 +2484,18 @@ static int elf_parse_hdr_for_eh_frame(size_t hdr, size_t hdr_len, const elf_phdr
     }
     for (i = 0; i < phnum; i++) {
         const elf_phdr_t *ph = &phdrs[i];
-        size_t            start;
-        size_t            end;
-        if (ph->p_type != 1u) {
-            continue;
-        }
-        elf_load_range(info, ph, &start, &end);
-        if (value >= start && value < end) {
-            *out_addr = value;
-            *out_len = end - value;
-            return 1;
+        if (ph->p_type == 1u && (ph->p_flags & 4u) != 0) {
+            size_t start;
+            size_t end;
+            elf_load_range(info, ph, &start, &end);
+            if (value >= start && value < end) {
+                *out_addr = value;
+                *out_len = end - value;
+                return 1;
+            }
         }
     }
-    *out_addr = value;
-    *out_len = (size_t) 1 << 24;
-    return 1;
+    return 0;
 }
 
 static int cstr_equals(const u8 *data, size_t len, size_t off, const char *literal, size_t literal_len) {
@@ -2579,18 +2546,19 @@ static void elf_sections_eh_frame(size_t bias, const elf_phdr_t *phdrs, size_t p
             break;
         }
     }
-    if (!found_ehdr || ehdr_addr < STKWALK_PAGE_SIZE || !is_readable(ehdr_addr)) {
+    if (!found_ehdr || ehdr_addr < STKWALK_PAGE_SIZE || !is_readable(ehdr_addr) ||
+        !elf_range_in_readable_load(bias, phdrs, phnum, ehdr_addr, 64u)) {
         return;
     }
     ehdr = (const u8 *) (const void *) ehdr_addr;
     if (ehdr[0] != 0x7fu || ehdr[1] != 'E' || ehdr[2] != 'L' || ehdr[3] != 'F') {
         return;
     }
-    shoff64 = read_u64_le(ehdr + 40);
+    shoff64 = read_u64(ehdr + 40);
     shoff = (size_t) shoff64;
-    shentsize = read_u16_le(ehdr + 58);
-    shnum = read_u16_le(ehdr + 60);
-    shstrndx = read_u16_le(ehdr + 62);
+    shentsize = read_u16(ehdr + 58);
+    shnum = read_u16(ehdr + 60);
+    shstrndx = read_u16(ehdr + 62);
     if (shentsize < 64 || shnum == 0 || shnum > 4096 || shstrndx >= shnum) {
         return;
     }
@@ -2600,7 +2568,8 @@ static void elf_sections_eh_frame(size_t bias, const elf_phdr_t *phdrs, size_t p
     if (mul_overflow(shentsize, shnum, &sh_size)) {
         return;
     }
-    if (shdrs_addr < STKWALK_PAGE_SIZE || !is_readable(shdrs_addr)) {
+    if (shdrs_addr < STKWALK_PAGE_SIZE || !is_readable(shdrs_addr) ||
+        !elf_range_in_readable_load(bias, phdrs, phnum, shdrs_addr, sh_size)) {
         return;
     }
     shdrs = (const u8 *) (const void *) shdrs_addr;
@@ -2608,9 +2577,10 @@ static void elf_sections_eh_frame(size_t bias, const elf_phdr_t *phdrs, size_t p
         return;
     }
     strtab_hdr = shdrs + str_hdr_off;
-    str_addr = wrapping_add(bias, (size_t) read_u64_le(strtab_hdr + 16));
-    str_size = (size_t) read_u64_le(strtab_hdr + 32);
-    if (str_addr < STKWALK_PAGE_SIZE || str_size > ((size_t) 1 << 24) || !is_readable(str_addr)) {
+    str_addr = wrapping_add(bias, (size_t) read_u64(strtab_hdr + 16));
+    str_size = (size_t) read_u64(strtab_hdr + 32);
+    if (str_addr < STKWALK_PAGE_SIZE || str_size == 0 || str_size > ((size_t) 1 << 24) || !is_readable(str_addr) ||
+        !elf_range_in_readable_load(bias, phdrs, phnum, str_addr, str_size)) {
         return;
     }
     strtab = (const u8 *) (const void *) str_addr;
@@ -2625,17 +2595,18 @@ static void elf_sections_eh_frame(size_t bias, const elf_phdr_t *phdrs, size_t p
             return;
         }
         sh = shdrs + off;
-        name_off = read_u32_le(sh);
-        section_addr = wrapping_add(bias, (size_t) read_u64_le(sh + 16));
-        section_size = (size_t) read_u64_le(sh + 32);
+        name_off = read_u32(sh);
+        section_addr = wrapping_add(bias, (size_t) read_u64(sh + 16));
+        section_size = (size_t) read_u64(sh + 32);
         if (cstr_equals(strtab, str_size, name_off, ".eh_frame", 9)) {
-            if (section_size > 0 && section_size < STKWALK_MAX_FRAME_LEN) {
+            if (section_size > 0 && section_size < STKWALK_MAX_FRAME_LEN &&
+                elf_range_in_readable_load(bias, phdrs, phnum, section_addr, section_size)) {
                 eh_addr = section_addr;
                 eh_len = section_size;
                 has_eh = 1;
             }
         } else if (cstr_equals(strtab, str_size, name_off, ".eh_frame_hdr", 13)) {
-            if (section_size > 0) {
+            if (section_size > 0 && elf_range_in_readable_load(bias, phdrs, phnum, section_addr, section_size)) {
                 hdr_addr = section_addr;
                 hdr_len = section_size;
                 has_hdr = 1;
@@ -2699,7 +2670,8 @@ static int elf_callback(elf_phdr_info_t *info, size_t size, void *data) {
         } else if (ph->p_type == 0x6474e550u) {
             size_t start = wrapping_add(info->dlpi_addr, (size_t) ph->p_vaddr);
             size_t len = (size_t) ph->p_memsz;
-            if (len > 0 && len < ((size_t) 1 << 24)) {
+            if (len > 0 && len < ((size_t) 1 << 24) &&
+                elf_range_in_readable_load(info->dlpi_addr, phdrs, phnum, start, len)) {
                 eh_hdr_addr = start;
                 eh_hdr_len = len;
                 has_eh_hdr = 1;
@@ -2846,8 +2818,8 @@ static void apple_scan_image(const void *header, sword_t slide, size_t ip, apple
         !is_readable(wrapping_add((size_t) (const void *) base_bytes, 31u))) {
         return;
     }
-    magic = (u32) read_u32_le(base_bytes);
-    ncmds = (u32) read_u32_le(base_bytes + 16);
+    magic = (u32) read_u32(base_bytes);
+    ncmds = (u32) read_u32(base_bytes + 16);
     if (magic != 0xfeedfacfu || ncmds > 4096) {
         return;
     }
@@ -2864,18 +2836,19 @@ static void apple_scan_image(const void *header, sword_t slide, size_t ip, apple
             break;
         }
         cur = (const u8 *) (const void *) cmd_addr;
-        cmd = (u32) read_u32_le(cur);
-        cmdsize = (u32) read_u32_le(cur + 4);
+        cmd = (u32) read_u32(cur);
+        cmdsize = (u32) read_u32(cur + 4);
         if (cmdsize < 8 || cmdsize > ((u32) 1 << 24)) {
             break;
         }
         if (cmd == 0x19u && cmdsize >= 72u && is_readable(cmd_addr + 71u)) {
-            u64    vmaddr = read_u64_le(cur + 24);
-            u64    vmsize = read_u64_le(cur + 32);
-            u32    initprot = (u32) read_u32_le(cur + 60);
+            u64    vmaddr = read_u64(cur + 24);
+            u64    vmsize = read_u64(cur + 32);
+            u32    initprot = (u32) read_u32(cur + 60);
             size_t vm = wrapping_add((size_t) vmaddr, (size_t) slide);
             size_t vm_end = wrapping_add(vm, (size_t) vmsize);
-            u32    nsects = (u32) read_u32_le(cur + 64);
+            u32    nsects = (u32) read_u32(cur + 64);
+            int    readable_segment = (initprot & 1u) != 0 && vm_end > vm;
             if ((initprot & 4u) != 0 && ip >= vm && ip < vm_end) {
                 found->ip_in_text = 1;
             }
@@ -2895,11 +2868,12 @@ static void apple_scan_image(const void *header, sword_t slide, size_t ip, apple
                             break;
                         }
                         sect = (const u8 *) (const void *) sect_addr;
-                        sect_addr64 = read_u64_le(sect + 32);
-                        sect_size64 = read_u64_le(sect + 40);
+                        sect_addr64 = read_u64(sect + 32);
+                        sect_size64 = read_u64(sect + 40);
                         sect_addr = wrapping_add((size_t) sect_addr64, (size_t) slide);
                         sect_size = (size_t) sect_size64;
-                        if (sect_size == 0 || sect_size > STKWALK_MAX_FRAME_LEN) {
+                        if (sect_size == 0 || sect_size > STKWALK_MAX_FRAME_LEN || !readable_segment ||
+                            sect_addr < vm || sect_addr >= vm_end || sect_size > vm_end - sect_addr) {
                             continue;
                         }
                         if (mach_name_equals(sect, "__eh_frame", 10)) {
@@ -2976,7 +2950,7 @@ static int apple_module_base(size_t ip, size_t *base_out) {
 
 static int apple_cfi_or_fp(unwind_state_t *state) {
     apple_found_t found = apple_find(state->regs.ip);
-    if (found.has_eh_frame) {
+    if (found.ip_in_text && found.has_eh_frame) {
         byte_view_t     frame;
         unwind_tables_t tables;
         unwind_state_t  next;
@@ -3024,22 +2998,15 @@ typedef struct {
 #    if STKWALK_ARCH_AARCH64
 #        define WIN_CTX_IP_OFFSET ((size_t) 0x108)
 #        define WIN_CTX_SP_OFFSET ((size_t) 0x100)
-#        define WIN_CTX_FP_OFFSET ((size_t) 0xf0)
-#        define WIN_FP_INDEX ((size_t) 29)
-#        define WIN_SP_INDEX ((size_t) 31)
+#        define WIN_CTX_LR_OFFSET ((size_t) 0xf8)
 #    else
 #        define WIN_CTX_IP_OFFSET ((size_t) 0xf8)
 #        define WIN_CTX_SP_OFFSET ((size_t) 0x98)
-#        define WIN_CTX_FP_OFFSET ((size_t) 0xa0)
-#        define WIN_FP_INDEX ((size_t) 6)
-#        define WIN_SP_INDEX ((size_t) 7)
 #    endif
 
 static size_t context_ip(const context_buf_t *ctx) { return (size_t) read_u64_le(ctx->bytes + WIN_CTX_IP_OFFSET); }
 
 static size_t context_sp(const context_buf_t *ctx) { return (size_t) read_u64_le(ctx->bytes + WIN_CTX_SP_OFFSET); }
-
-static size_t context_fp(const context_buf_t *ctx) { return (size_t) read_u64_le(ctx->bytes + WIN_CTX_FP_OFFSET); }
 
 static void context_set_ip(context_buf_t *ctx, size_t value) {
     write_u64_le(ctx->bytes + WIN_CTX_IP_OFFSET, (u64) value);
@@ -3091,18 +3058,20 @@ static void windows_trace_inner(stkwalk_callback cb, void *context) {
             return;
         }
         if (entry == (void *) 0) {
-            unwind_state_t st;
-            zero_bytes(&st, sizeof(st));
-            st.regs.ip = ip;
-            st.sp = sp;
-            st.regs.gpr[WIN_FP_INDEX] = context_fp(&ctx);
-            st.regs.gpr[WIN_SP_INDEX] = sp;
-            if (!fp_step(&st)) {
+#    if STKWALK_ARCH_AARCH64
+            size_t next_ip = (size_t) read_u64_le(ctx.bytes + WIN_CTX_LR_OFFSET);
+            if (next_ip == 0) {
                 break;
             }
-            context_set_ip(&ctx, st.regs.ip);
-            write_u64_le(ctx.bytes + WIN_CTX_SP_OFFSET, (u64) st.sp);
-            write_u64_le(ctx.bytes + WIN_CTX_FP_OFFSET, (u64) st.regs.gpr[WIN_FP_INDEX]);
+            context_set_ip(&ctx, next_ip);
+#    else
+            size_t next_ip;
+            if (sp > STKWALK_SIZE_MAX - 8 || !read_word(sp, &next_ip) || next_ip == 0) {
+                break;
+            }
+            context_set_ip(&ctx, next_ip);
+            write_u64_le(ctx.bytes + WIN_CTX_SP_OFFSET, (u64) (sp + 8));
+#    endif
         } else {
             void  *handler_data = (void *) 0;
             size_t establisher_frame = 0;
@@ -3147,7 +3116,7 @@ static void walk(stkwalk_callback cb, void *context, int (*step_fn)(unwind_state
 #    elif STKWALK_APPLE_UNWIND
         {
             apple_found_t found = apple_find(state.regs.ip);
-            if (found.has_base) {
+            if (found.has_base && found.ip_in_text) {
                 frame.module_base = found.base;
                 frame.has_module_base = 1;
             }

@@ -29,10 +29,18 @@ typedef int seider_wchar_t;
 #define LEN_T 7
 #define LEN_BIG_L 8
 
-/* An x87 extended-precision value needs at most 11514 decimal digits when
- * represented as mantissa * 5^k, which fits comfortably in 1280 limbs. */
-#define BIG_LIMBS 1280
+/* Extended-precision values need at most 11530 decimal digits when
+ * represented as mantissa * 5^k, which fits comfortably in 1300 limbs. */
+#define BIG_LIMBS 1300
 #define BIG_DIGITS (BIG_LIMBS * 9)
+#define BIG_BINARY_LIMBS BIG_LIMBS
+
+#define FLOAT_CONVERT_ERROR (-1)
+#define FLOAT_CONVERT_ZERO 0
+#define FLOAT_CONVERT_FINITE 1
+#define FLOAT_CONVERT_INFINITY 2
+
+#define HEX_SIGNIFICAND_DIGITS 64u
 
 struct out_buf {
     char  *buf;
@@ -300,16 +308,6 @@ static uint64_t double_to_bits(double value) {
 
     converter.as_double = value;
     return converter.as_uint;
-}
-
-static double bits_to_double(uint64_t bits) {
-    union {
-        double   as_double;
-        uint64_t as_uint;
-    } converter;
-
-    converter.as_uint = bits;
-    return converter.as_double;
 }
 
 static double make_infinity(void) {
@@ -1822,191 +1820,6 @@ static void store_integer(va_list *args, int length, int is_signed, uintmax_t va
 
 static int has_room(size_t used, size_t width, int width_set) { return !width_set || used < width; }
 
-static void dd_two_sum(double a, double b, double *sum, double *error) {
-    double s = a + b;
-    double b_virtual = s - a;
-    double err = (a - (s - b_virtual)) + (b - b_virtual);
-
-    *sum = s;
-    *error = err;
-}
-
-static double scale_power_of_two(int exponent);
-
-static int double_is_finite(double value) {
-    return (double_to_bits(value) & 0x7ff0000000000000ULL) != 0x7ff0000000000000ULL;
-}
-
-static void dd_two_prod(double a, double b, double *prod, double *error) {
-    double p = a * b;
-    double split_a = 134217729.0 * a;
-    double a_high = split_a - (split_a - a);
-    double a_low = a - a_high;
-    double split_b = 134217729.0 * b;
-    double b_high = split_b - (split_b - b);
-    double b_low = b - b_high;
-    double err = ((a_high * b_high - p) + a_high * b_low + a_low * b_high) + a_low * b_low;
-
-    *prod = p;
-    *error = err;
-}
-
-static void dd_add(double a_high, double a_low, double b_high, double b_low, double *sum_high, double *sum_low) {
-    double s;
-    double e;
-    double t;
-    double f;
-
-    dd_two_sum(a_high, b_high, &s, &e);
-    e += a_low + b_low;
-    dd_two_sum(s, e, &t, &f);
-    *sum_high = t;
-    *sum_low = f;
-}
-
-static void dd_mul(double a_high, double a_low, double b_high, double b_low, double *product_high,
-                   double *product_low) {
-    double p;
-    double e;
-    double err;
-    int    exp_a;
-    int    exp_b;
-    int    shift;
-
-    if (a_high == 0.0 || b_high == 0.0) {
-        *product_high = 0.0;
-        *product_low = 0.0;
-        return;
-    }
-    if (!double_is_finite(a_high) || !double_is_finite(b_high)) {
-        *product_high = a_high * b_high;
-        *product_low = 0.0;
-        return;
-    }
-
-    /* Balance operand magnitudes before Dekker splitting so that neither the
-     * split constant nor the error product overflows near DBL_MAX. */
-    exp_a = (int) ((double_to_bits(a_high) >> 52) & 0x7ffu) - 1023;
-    exp_b = (int) ((double_to_bits(b_high) >> 52) & 0x7ffu) - 1023;
-    shift = (exp_a + exp_b) / 2 - exp_a;
-    if (shift != 0) {
-        double scale_a = scale_power_of_two(shift);
-        double scale_b = scale_power_of_two(-shift);
-
-        a_high *= scale_a;
-        a_low *= scale_a;
-        b_high *= scale_b;
-        b_low *= scale_b;
-    }
-
-    dd_two_prod(a_high, b_high, &p, &e);
-    if (!double_is_finite(p)) {
-        *product_high = p;
-        *product_low = 0.0;
-        return;
-    }
-    err = a_high * b_low + a_low * b_high + a_low * b_low;
-    dd_two_sum(p, e + err, product_high, product_low);
-    if (!double_is_finite(*product_high)) {
-        *product_high = p;
-        *product_low = 0.0;
-    }
-}
-
-static void dd_power_of_ten(unsigned int exponent, int negative, double *high, double *low) {
-    double result_high = 1.0;
-    double result_low = 0.0;
-    double base_high;
-    double base_low;
-
-    if (!negative) {
-        base_high = 10.0;
-        base_low = 0.0;
-    } else {
-        double product;
-        double error;
-
-        base_high = 0.1;
-        dd_two_prod(base_high, 10.0, &product, &error);
-        base_low = ((1.0 - product) - error) / 10.0;
-    }
-
-    while (exponent != 0u) {
-        if ((exponent & 1u) != 0u)
-            dd_mul(result_high, result_low, base_high, base_low, &result_high, &result_low);
-        exponent >>= 1;
-        if (exponent != 0u)
-            dd_mul(base_high, base_low, base_high, base_low, &base_high, &base_low);
-    }
-    *high = result_high;
-    *low = result_low;
-}
-
-static double dd_to_double(double high, double low) { return high + low; }
-
-static double dd_to_double_scaled(double high, double low) {
-#if LDBL_MANT_DIG > DBL_MANT_DIG
-    return (double) (((long double) high + (long double) low) * 0x1p-128L);
-#else
-    return (high * 0x1p-128) + (low * 0x1p-128);
-#endif
-}
-
-static double apply_decimal_scale(double value_high, double value_low, int exponent) {
-    double power_high;
-    double power_low;
-    double product_high;
-    double product_low;
-
-    if (value_high == 0.0 && value_low == 0.0)
-        return 0.0;
-    if (exponent > 308)
-        return make_infinity();
-    if (exponent < -400)
-        return 0.0;
-
-    if (exponent > 300) {
-        dd_power_of_ten(300u, 0, &power_high, &power_low);
-        dd_mul(value_high, value_low, power_high, power_low, &product_high, &product_low);
-        if (!double_is_finite(product_high))
-            return make_infinity();
-        value_high = product_high;
-        value_low = product_low;
-        exponent -= 300;
-    } else if (exponent < -300) {
-        int remainder = exponent + 300;
-        dd_power_of_ten((unsigned int) (-remainder), 1, &power_high, &power_low);
-        dd_mul(value_high, value_low, power_high, power_low, &product_high, &product_low);
-        value_high = product_high;
-        value_low = product_low;
-        exponent = -300;
-    }
-
-    if (exponent >= 0) {
-        dd_power_of_ten((unsigned int) exponent, 0, &power_high, &power_low);
-    } else {
-        dd_power_of_ten((unsigned int) (-exponent), 1, &power_high, &power_low);
-    }
-    if (exponent < -260) {
-        power_high *= 0x1p128;
-        power_low *= 0x1p128;
-        dd_mul(value_high, value_low, power_high, power_low, &product_high, &product_low);
-        if (!double_is_finite(product_high))
-            return make_infinity();
-        {
-            int exponent_bits = (int) ((double_to_bits(product_high) >> 52) & 0x7ffu) - 1023 - 128;
-
-            if (exponent_bits >= -1022)
-                return dd_to_double(product_high, product_low) * 0x1p-128;
-        }
-        return dd_to_double_scaled(product_high, product_low);
-    }
-    dd_mul(value_high, value_low, power_high, power_low, &product_high, &product_low);
-    if (!double_is_finite(product_high))
-        return make_infinity();
-    return dd_to_double(product_high, product_low);
-}
-
 static double scale_power_of_two(int exponent) {
     double       result = 1.0;
     double       base;
@@ -2079,250 +1892,530 @@ static long double apply_binary_scale_ld(long double value, int exponent) {
     return result * scale_power_of_two_ld(exponent);
 }
 
-static void dd_scaled_mul(double a_high, double a_low, int a_exp, double b_high, double b_low, int b_exp,
-                          double *result_high, double *result_low, int *result_exp) {
-    double product_high;
-    double product_low;
-    int    exponent = a_exp + b_exp;
+struct big_uint {
+    uint32_t words[BIG_BINARY_LIMBS];
+    size_t   count;
+};
 
-    dd_mul(a_high, a_low, b_high, b_low, &product_high, &product_low);
-    if (product_high >= 2.0) {
-        product_high *= 0.5;
-        product_low *= 0.5;
-        exponent++;
-    } else if (product_high > 0.0 && product_high < 1.0) {
-        product_high *= 2.0;
-        product_low *= 2.0;
+static int big_mul_add_small(struct big_uint *value, uint32_t multiplier, uint32_t addend) {
+    uint64_t carry = addend;
+    size_t   i;
+
+    for (i = 0; i < value->count; i++) {
+        uint64_t current = (uint64_t) value->words[i] * multiplier + carry;
+
+        value->words[i] = (uint32_t) current;
+        carry = current >> 32;
+    }
+    while (carry != 0) {
+        if (value->count >= BIG_BINARY_LIMBS)
+            return 0;
+        value->words[value->count] = (uint32_t) carry;
+        value->count++;
+        carry >>= 32;
+    }
+    return 1;
+}
+
+static int big_mul_power_of_five(struct big_uint *value, unsigned int exponent) {
+    while (exponent >= 13u) {
+        if (!big_mul_add_small(value, 1220703125u, 0u))
+            return 0;
+        exponent -= 13u;
+    }
+    while (exponent != 0u) {
+        if (!big_mul_add_small(value, 5u, 0u))
+            return 0;
         exponent--;
     }
-    *result_high = product_high;
-    *result_low = product_low;
-    *result_exp = exponent;
+    return 1;
 }
 
-static void dd_power_of_ten_scaled(unsigned int exponent, int negative, double *result_high, double *result_low,
-                                   int *result_exp) {
-    double result_h = 1.0;
-    double result_l = 0.0;
-    int    result_e = 0;
-    double base_h;
-    double base_l;
-    int    base_e = 0;
-    double product_h;
-    double product_l;
-    int    product_e;
-
-    if (!negative) {
-        base_h = 10.0;
-        base_l = 0.0;
-    } else {
-        double product;
-        double error;
-
-        base_h = 0.1;
-        dd_two_prod(base_h, 10.0, &product, &error);
-        base_l = ((1.0 - product) - error) / 10.0;
-    }
-    while (base_h >= 2.0) {
-        base_h *= 0.5;
-        base_l *= 0.5;
-        base_e++;
-    }
-    while (base_h < 1.0) {
-        base_h *= 2.0;
-        base_l *= 2.0;
-        base_e--;
-    }
-
-    while (exponent != 0u) {
-        if ((exponent & 1u) != 0u) {
-            dd_scaled_mul(result_h, result_l, result_e, base_h, base_l, base_e, &product_h, &product_l, &product_e);
-            result_h = product_h;
-            result_l = product_l;
-            result_e = product_e;
-        }
-        exponent >>= 1;
-        if (exponent != 0u) {
-            dd_scaled_mul(base_h, base_l, base_e, base_h, base_l, base_e, &product_h, &product_l, &product_e);
-            base_h = product_h;
-            base_l = product_l;
-            base_e = product_e;
-        }
-    }
-    *result_high = result_h;
-    *result_low = result_l;
-    *result_exp = result_e;
-}
-
-static long double decimal_to_long_double(double sig_high, double sig_low, int decimal_exponent) {
-    double      power_high;
-    double      power_low;
-    int         power_exp;
-    double      product_high;
-    double      product_low;
-    long double result;
-
-    if ((sig_high == 0.0 && sig_low == 0.0) || decimal_exponent < -5000)
-        return 0.0L;
-    if (decimal_exponent > 5000)
-        return (long double) make_infinity();
-    dd_power_of_ten_scaled((unsigned int) (decimal_exponent < 0 ? -decimal_exponent : decimal_exponent),
-                           decimal_exponent < 0, &power_high, &power_low, &power_exp);
-    dd_mul(sig_high, sig_low, power_high, power_low, &product_high, &product_low);
-    result = (long double) product_high + (long double) product_low;
-    return apply_binary_scale_ld(result, power_exp);
-}
-
-static double hex_to_double(uint64_t significand, int64_t exponent2, int discard_first, int discard_tail_nonzero,
-                            int discard_any_nonzero, int negative) {
-    uint64_t temp = significand;
+static int big_bit_length(const struct big_uint *value) {
+    uint32_t top;
     int      bits = 0;
-    int64_t  final_exponent;
-    int64_t  value_exponent;
-    double   value;
 
-    if (significand == 0) {
-        value = 0.0;
-        return negative ? -value : value;
-    }
-    while (temp != 0) {
+    if (value->count == 0)
+        return 0;
+    top = value->words[value->count - 1u];
+    while (top != 0) {
         bits++;
-        temp >>= 1;
+        top >>= 1;
     }
-    value_exponent = exponent2 + bits - 1;
-    if (value_exponent < -1022) {
-        uint64_t sign_bits = negative ? 0x8000000000000000ULL : 0ULL;
-        int64_t  units_exponent = exponent2 + 1074;
-        uint64_t units;
+    return (int) ((value->count - 1u) * 32u) + bits;
+}
 
-        if (units_exponent >= 0) {
-            units = significand << (unsigned int) units_exponent;
+static uint32_t big_shifted_limb(const struct big_uint *value, unsigned int shift, size_t index) {
+    size_t       word_shift = shift / 32u;
+    unsigned int bit_shift = shift % 32u;
+    uint32_t     low;
+    uint32_t     high;
+
+    if (index < word_shift)
+        return 0;
+    index -= word_shift;
+    if (bit_shift == 0u)
+        return index < value->count ? value->words[index] : 0;
+    low = index < value->count ? value->words[index] << bit_shift : 0;
+    high = (index > 0u && index - 1u < value->count) ? value->words[index - 1u] >> (32u - bit_shift) : 0;
+    return low | high;
+}
+
+static size_t big_shifted_count(const struct big_uint *value, unsigned int shift) {
+    size_t count;
+
+    if (value->count == 0)
+        return 0;
+    count = value->count + shift / 32u + (shift % 32u != 0u ? 1u : 0u);
+    while (count > 0 && big_shifted_limb(value, shift, count - 1u) == 0)
+        count--;
+    return count;
+}
+
+static int big_compare_shifted(const struct big_uint *left, const struct big_uint *right, unsigned int right_shift) {
+    size_t right_count = big_shifted_count(right, right_shift);
+    size_t count = left->count > right_count ? left->count : right_count;
+
+    while (count > 0) {
+        uint32_t left_word;
+        uint32_t right_word;
+
+        count--;
+        left_word = count < left->count ? left->words[count] : 0;
+        right_word = count < right_count ? big_shifted_limb(right, right_shift, count) : 0;
+        if (left_word != right_word)
+            return left_word < right_word ? -1 : 1;
+    }
+    return 0;
+}
+
+static void big_subtract_shifted(struct big_uint *left, const struct big_uint *right, unsigned int right_shift) {
+    size_t   right_count = big_shifted_count(right, right_shift);
+    uint64_t borrow = 0;
+    size_t   i;
+
+    for (i = 0; i < left->count; i++) {
+        uint64_t a = left->words[i];
+        uint64_t b = (i < right_count ? big_shifted_limb(right, right_shift, i) : 0) + borrow;
+
+        if (a < b) {
+            left->words[i] = (uint32_t) (a + ((uint64_t) 1 << 32) - b);
+            borrow = 1;
         } else {
-            int64_t shift64 = -units_exponent;
-
-            if (shift64 > 64)
-                return bits_to_double(sign_bits);
-            if (shift64 == 64) {
-                uint64_t half = 1ULL << 63;
-                int      round_up;
-
-                round_up = significand > half || (significand == half && discard_any_nonzero);
-                units = round_up ? 1u : 0u;
-            } else {
-                int      shift = (int) shift64;
-                uint64_t mask = (1ULL << shift) - 1u;
-                uint64_t dropped = significand & mask;
-                uint64_t half = 1ULL << (shift - 1);
-                int      round_up = 0;
-
-                units = significand >> shift;
-                if (dropped > half || (dropped == half && (discard_any_nonzero || (units & 1u) != 0u)))
-                    round_up = 1;
-                if (round_up)
-                    units++;
-            }
+            left->words[i] = (uint32_t) (a - b);
+            borrow = 0;
         }
-        if (units > (1ULL << 52))
-            units = 1ULL << 52;
-        return bits_to_double(sign_bits | units);
     }
-    if (bits <= 53) {
-        if (discard_first > 0 && (discard_tail_nonzero || (significand & 1u) != 0u))
-            significand++;
-        final_exponent = exponent2;
+    while (left->count > 0 && left->words[left->count - 1u] == 0)
+        left->count--;
+}
+
+static int big_shift_left(struct big_uint *value, unsigned int shift) {
+    size_t       word_shift = shift / 32u;
+    unsigned int bit_shift = shift % 32u;
+    size_t       new_count;
+    size_t       index;
+
+    if (value->count == 0 || shift == 0u)
+        return 1;
+    if (word_shift >= BIG_BINARY_LIMBS)
+        return 0;
+    new_count = value->count + word_shift + (bit_shift != 0u ? 1u : 0u);
+    if (new_count > BIG_BINARY_LIMBS)
+        return 0;
+    if (bit_shift == 0u) {
+        for (index = value->count; index > 0; index--)
+            value->words[index - 1u + word_shift] = value->words[index - 1u];
+        for (index = 0; index < word_shift; index++)
+            value->words[index] = 0;
     } else {
-        int      shift = bits - 53;
-        uint64_t mask = (1ULL << shift) - 1u;
-        uint64_t dropped = significand & mask;
-        uint64_t half = 1ULL << (shift - 1);
-        int      round_up = 0;
+        for (index = new_count; index > word_shift; index--) {
+            size_t   destination = index - 1u;
+            size_t   source = destination - word_shift;
+            uint32_t low = source < value->count ? value->words[source] << bit_shift : 0;
+            uint32_t high = (source > 0u && source - 1u < value->count) ? value->words[source - 1u] >> (32u - bit_shift)
+                                                                        : 0;
 
-        significand >>= shift;
-        if (dropped > half || (dropped == half && (discard_any_nonzero || (significand & 1u) != 0u)))
-            round_up = 1;
-        if (round_up)
-            significand++;
-        final_exponent = exponent2 + shift;
+            value->words[destination] = low | high;
+        }
+        for (index = 0; index < word_shift; index++)
+            value->words[index] = 0;
     }
-    if (final_exponent > 100000)
-        final_exponent = 100000;
-    else if (final_exponent < -100000)
-        final_exponent = -100000;
-    value = apply_binary_scale((double) significand, (int) final_exponent);
-    return negative ? -value : value;
+    value->count = new_count;
+    while (value->count > 0 && value->words[value->count - 1u] == 0)
+        value->count--;
+    return 1;
 }
 
-static long double hex_to_long_double(uint64_t significand, int64_t exponent2, int discard_first,
-                                      int discard_tail_nonzero, int negative) {
-    uint64_t    temp = significand;
-    int         bits = 0;
-    int64_t     final_exponent = exponent2;
-    long double value;
+static int big_round_quotient(struct big_uint *numerator, const struct big_uint *denominator, int precision, int sticky,
+                              uint64_t *low_out, uint64_t *high_out, int *round_up_out) {
+    int      shift = big_bit_length(numerator) - big_bit_length(denominator);
+    uint64_t low = 0;
+    uint64_t high = 0;
+    int      compare;
+    int      bit;
 
-    if (significand == 0) {
-        value = 0.0L;
-        return negative ? -value : value;
+    if (shift > precision || precision > 128)
+        return 0;
+    bit = shift < precision ? shift : precision - 1;
+    for (; bit >= 0; bit--) {
+        if (big_compare_shifted(numerator, denominator, (unsigned int) bit) >= 0) {
+            big_subtract_shifted(numerator, denominator, (unsigned int) bit);
+            if (bit < 64)
+                low |= (uint64_t) 1 << bit;
+            else
+                high |= (uint64_t) 1 << (bit - 64);
+        }
     }
-    while (temp != 0) {
-        bits++;
-        temp >>= 1;
-    }
-    if (bits < 64) {
-        int shift = 64 - bits;
+    compare = big_compare_shifted(denominator, numerator, 1u);
+    *round_up_out = compare < 0 || (compare == 0 && ((low & 1u) != 0u || sticky != 0));
+    *low_out = low;
+    *high_out = high;
+    return 1;
+}
 
-        significand <<= shift;
-        final_exponent -= shift;
-    } else if (discard_first > 0 && (discard_tail_nonzero || (significand & 1u) != 0u)) {
-        if (significand == (uint64_t) -1) {
-            significand = 1ULL << 63;
-            final_exponent++;
+static void big_set_u32(struct big_uint *value, uint32_t word) {
+    value->words[0] = word;
+    value->count = word != 0u ? 1u : 0u;
+}
+
+static int decimal_to_binary_components(struct big_uint *significand, int decimal_exponent, int sticky,
+                                        size_t digit_count, int precision, int emin, int emax, uint64_t *low_out,
+                                        uint64_t *high_out, int *exponent_out) {
+    struct big_uint denominator;
+    int             magnitude = decimal_exponent + (int) digit_count - 1;
+    int             unit_exponent;
+    int             numerator_bits;
+    int             denominator_bits;
+    int             difference;
+    int             ratio_exponent;
+    int             binary_exponent;
+    int             total_shift;
+    int             normal;
+    int             round_up = 0;
+    uint64_t        low = 0;
+    uint64_t        high = 0;
+
+    if (precision <= 0 || precision > 128)
+        return FLOAT_CONVERT_ERROR;
+    if (magnitude > 5000)
+        return FLOAT_CONVERT_INFINITY;
+    if (magnitude < -5000)
+        return FLOAT_CONVERT_ZERO;
+
+    if (decimal_exponent >= 0) {
+        if (!big_mul_power_of_five(significand, (unsigned int) decimal_exponent))
+            return FLOAT_CONVERT_ERROR;
+        big_set_u32(&denominator, 1u);
+    } else {
+        big_set_u32(&denominator, 1u);
+        if (!big_mul_power_of_five(&denominator, (unsigned int) (-decimal_exponent)))
+            return FLOAT_CONVERT_ERROR;
+    }
+
+    numerator_bits = big_bit_length(significand);
+    denominator_bits = big_bit_length(&denominator);
+    difference = numerator_bits - denominator_bits;
+    if (difference >= 0) {
+        ratio_exponent = big_compare_shifted(significand, &denominator, (unsigned int) difference) >= 0
+                                 ? difference
+                                 : difference - 1;
+    } else {
+        ratio_exponent = big_compare_shifted(&denominator, significand, (unsigned int) (-difference)) <= 0
+                                 ? difference
+                                 : difference - 1;
+    }
+    binary_exponent = ratio_exponent + decimal_exponent;
+    unit_exponent = emin - (precision - 1);
+    if (binary_exponent > emax)
+        return FLOAT_CONVERT_INFINITY;
+    if (binary_exponent < unit_exponent - 1)
+        return FLOAT_CONVERT_ZERO;
+
+    normal = binary_exponent >= emin;
+    if (normal)
+        total_shift = precision - 1 - ratio_exponent;
+    else
+        total_shift = decimal_exponent - unit_exponent;
+
+    if (total_shift >= 0) {
+        if (!big_shift_left(significand, (unsigned int) total_shift))
+            return FLOAT_CONVERT_ERROR;
+    } else {
+        if (!big_shift_left(&denominator, (unsigned int) (-total_shift)))
+            return FLOAT_CONVERT_ERROR;
+    }
+    if (!big_round_quotient(significand, &denominator, precision, sticky, &low, &high, &round_up))
+        return FLOAT_CONVERT_ERROR;
+
+    if (normal) {
+        if (precision <= 64) {
+            uint64_t limit = precision == 64 ? UINT64_MAX : (((uint64_t) 1 << precision) - 1u);
+
+            high = 0;
+            if (round_up) {
+                if (low == limit) {
+                    low = (uint64_t) 1 << (precision - 1);
+                    binary_exponent++;
+                    if (binary_exponent > emax)
+                        return FLOAT_CONVERT_INFINITY;
+                } else {
+                    low++;
+                }
+            }
+            *low_out = low;
+            *high_out = 0;
         } else {
-            significand++;
+            uint64_t high_limit = precision == 128 ? UINT64_MAX : (((uint64_t) 1 << (precision - 64)) - 1u);
+
+            if (round_up) {
+                if (high == high_limit && low == UINT64_MAX) {
+                    high = (uint64_t) 1 << (precision - 65);
+                    low = 0;
+                    binary_exponent++;
+                    if (binary_exponent > emax)
+                        return FLOAT_CONVERT_INFINITY;
+                } else {
+                    low++;
+                    if (low == 0)
+                        high++;
+                }
+            }
+            *low_out = low;
+            *high_out = high;
         }
+        *exponent_out = binary_exponent - (precision - 1);
+        return FLOAT_CONVERT_FINITE;
     }
-    if (final_exponent > 100000)
-        final_exponent = 100000;
-    else if (final_exponent < -100000)
-        final_exponent = -100000;
-    value = apply_binary_scale_ld((long double) significand, (int) final_exponent);
-    return negative ? -value : value;
+
+    if (round_up) {
+        low++;
+        if (low == 0)
+            high++;
+    }
+    if (low == 0 && high == 0)
+        return FLOAT_CONVERT_ZERO;
+    *low_out = low;
+    *high_out = high;
+    *exponent_out = unit_exponent;
+    return FLOAT_CONVERT_FINITE;
 }
 
-static void decimal_flush_zeros(double *high, double *low, size_t *digits, int *exponent, int after_dot,
-                                size_t pending) {
-    while (pending > 0 && *digits < 31u) {
-        double product_high;
-        double product_low;
+static int big_bit_at(const struct big_uint *value, size_t index) {
+    size_t word = index / 32u;
 
-        dd_mul(*high, *low, 10.0, 0.0, &product_high, &product_low);
-        *high = product_high;
-        *low = product_low;
-        (*digits)++;
-        if (after_dot && *exponent > -100000)
-            (*exponent)--;
-        pending--;
+    if (word >= value->count)
+        return 0;
+    return (int) ((value->words[word] >> (index % 32u)) & 1u);
+}
+
+static void big_pair_shift_left(const struct big_uint *value, unsigned int shift, uint64_t *low_out,
+                                uint64_t *high_out) {
+    int      bits = big_bit_length(value);
+    uint64_t low = 0;
+    uint64_t high = 0;
+    int      i;
+
+    for (i = 0; i < bits; i++) {
+        unsigned int destination;
+
+        if (!big_bit_at(value, (size_t) i))
+            continue;
+        destination = (unsigned int) i + shift;
+        if (destination < 64u)
+            low |= (uint64_t) 1 << destination;
+        else if (destination < 128u)
+            high |= (uint64_t) 1 << (destination - 64u);
     }
-    if (!after_dot && pending > 0) {
-        while (pending > 0 && *exponent < 100000) {
-            (*exponent)++;
-            pending--;
+    *low_out = low;
+    *high_out = high;
+}
+
+static void big_pair_shift_right(const struct big_uint *value, unsigned int shift, int sticky, uint64_t *low_out,
+                                 uint64_t *high_out, int *round_up_out) {
+    int      bits = big_bit_length(value);
+    uint64_t low = 0;
+    uint64_t high = 0;
+    int      guard = 0;
+    int      lower_nonzero = 0;
+    int      i;
+
+    for (i = 0; i < bits; i++) {
+        unsigned int position = (unsigned int) i;
+
+        if (!big_bit_at(value, (size_t) i))
+            continue;
+        if (position >= shift) {
+            unsigned int destination = position - shift;
+
+            if (destination < 64u)
+                low |= (uint64_t) 1 << destination;
+            else if (destination < 128u)
+                high |= (uint64_t) 1 << (destination - 64u);
+        } else if (position == shift - 1u) {
+            guard = 1;
+        } else {
+            lower_nonzero = 1;
         }
+    }
+    *low_out = low;
+    *high_out = high;
+    if (shift == 0u)
+        *round_up_out = 0;
+    else
+        *round_up_out = guard && (lower_nonzero || sticky != 0 || (low & 1u) != 0u);
+}
+
+static int hex_to_binary_components(const struct big_uint *significand, int stored_bits, int64_t exponent2, int sticky,
+                                    int precision, int emin, int emax, uint64_t *low_out, uint64_t *high_out,
+                                    int *exponent_out) {
+    int64_t  binary_exponent;
+    int      unit_exponent;
+    int      normal;
+    uint64_t low = 0;
+    uint64_t high = 0;
+    int      round_up = 0;
+
+    if (precision <= 0 || precision > 128)
+        return FLOAT_CONVERT_ERROR;
+    if (stored_bits == 0) {
+        *low_out = 0;
+        *high_out = 0;
+        *exponent_out = 0;
+        return FLOAT_CONVERT_ZERO;
+    }
+    binary_exponent = exponent2 + (int64_t) stored_bits - 1;
+    unit_exponent = emin - (precision - 1);
+    if (binary_exponent > emax)
+        return FLOAT_CONVERT_INFINITY;
+    if (binary_exponent < (int64_t) unit_exponent - 1)
+        return FLOAT_CONVERT_ZERO;
+
+    normal = binary_exponent >= emin;
+    if (normal) {
+        int exponent = (int) binary_exponent;
+
+        if (stored_bits <= precision)
+            big_pair_shift_left(significand, (unsigned int) (precision - stored_bits), &low, &high);
+        else
+            big_pair_shift_right(significand, (unsigned int) (stored_bits - precision), sticky, &low, &high, &round_up);
+        if (precision <= 64) {
+            uint64_t limit = precision == 64 ? UINT64_MAX : (((uint64_t) 1 << precision) - 1u);
+
+            high = 0;
+            if (round_up) {
+                if (low == limit) {
+                    low = (uint64_t) 1 << (precision - 1);
+                    exponent++;
+                    if (exponent > emax)
+                        return FLOAT_CONVERT_INFINITY;
+                } else {
+                    low++;
+                }
+            }
+            *low_out = low;
+            *high_out = 0;
+        } else {
+            uint64_t high_limit = precision == 128 ? UINT64_MAX : (((uint64_t) 1 << (precision - 64)) - 1u);
+
+            if (round_up) {
+                if (high == high_limit && low == UINT64_MAX) {
+                    high = (uint64_t) 1 << (precision - 65);
+                    low = 0;
+                    exponent++;
+                    if (exponent > emax)
+                        return FLOAT_CONVERT_INFINITY;
+                } else {
+                    low++;
+                    if (low == 0)
+                        high++;
+                }
+            }
+            *low_out = low;
+            *high_out = high;
+        }
+        *exponent_out = exponent - (precision - 1);
+        return FLOAT_CONVERT_FINITE;
+    }
+
+    {
+        int shift = stored_bits - 1 - ((int) binary_exponent - unit_exponent);
+
+        if (shift > 0) {
+            big_pair_shift_right(significand, (unsigned int) shift, sticky, &low, &high, &round_up);
+            if (round_up) {
+                low++;
+                if (low == 0)
+                    high++;
+            }
+        } else {
+            big_pair_shift_left(significand, (unsigned int) (-shift), &low, &high);
+        }
+        if (low == 0 && high == 0)
+            return FLOAT_CONVERT_ZERO;
+        *low_out = low;
+        *high_out = high;
+        *exponent_out = unit_exponent;
+        return FLOAT_CONVERT_FINITE;
+    }
+}
+
+static void assemble_float_result(int kind, uint64_t mantissa_low, uint64_t mantissa_high, int exponent, int negative,
+                                  int want_long_double, double *result, long double *long_result) {
+    if (want_long_double) {
+        long double magnitude;
+
+        if (kind == FLOAT_CONVERT_ZERO) {
+            magnitude = 0.0L;
+        } else if (kind == FLOAT_CONVERT_INFINITY) {
+            magnitude = (long double) make_infinity();
+        } else {
+            if (mantissa_high == 0)
+                magnitude = (long double) mantissa_low;
+            else
+                magnitude = (long double) mantissa_high * 0x1p64L + (long double) mantissa_low;
+            magnitude = apply_binary_scale_ld(magnitude, exponent);
+        }
+        *long_result = negative ? -magnitude : magnitude;
+    } else {
+        double magnitude;
+
+        if (kind == FLOAT_CONVERT_ZERO)
+            magnitude = 0.0;
+        else if (kind == FLOAT_CONVERT_INFINITY)
+            magnitude = make_infinity();
+        else
+            magnitude = apply_binary_scale((double) mantissa_low, exponent);
+        *result = negative ? -magnitude : magnitude;
     }
 }
 
 static int parse_float_token(const char **cursor, int width_set, size_t width, double *result, long double *long_result,
-                             int want_long_double) {
-    const char *p = *cursor;
-    size_t      used = 0;
-    int         negative = 0;
-    double      sig_high = 0.0;
-    double      sig_low = 0.0;
-    size_t      significand_digits = 0;
-    int         decimal_exponent = 0;
-    int         seen_digit = 0;
-    int         after_dot = 0;
-    size_t      pending_zeros = 0;
+                             int want_long_double, int want_float) {
+    const char     *p = *cursor;
+    size_t          used = 0;
+    int             negative = 0;
+    struct big_uint significand;
+    size_t          significand_digits = 0;
+    int             decimal_exponent = 0;
+    int             seen_digit = 0;
+    int             after_dot = 0;
+    int             sticky = 0;
+    int             precision;
+    int             emin;
+    int             emax;
 
+    if (want_long_double) {
+        precision = LDBL_MANT_DIG;
+        emin = LDBL_MIN_EXP - 1;
+        emax = LDBL_MAX_EXP - 1;
+    } else {
+        precision = want_float ? FLT_MANT_DIG : DBL_MANT_DIG;
+        emin = want_float ? FLT_MIN_EXP - 1 : DBL_MIN_EXP - 1;
+        emax = want_float ? FLT_MAX_EXP - 1 : DBL_MAX_EXP - 1;
+    }
+
+    significand.count = 0u;
     if (has_room(used, width, width_set) && (*p == '+' || *p == '-')) {
         if (*p == '-')
             negative = 1;
@@ -2426,19 +2519,15 @@ static int parse_float_token(const char **cursor, int width_set, size_t width, d
 
     if (has_room(used, width, width_set) && p[0] == '0' && has_room(used + 1u, width, width_set) &&
         (p[1] == 'x' || p[1] == 'X')) {
-        uint64_t significand = 0;
-        int64_t  exponent2 = 0;
-        int      after_hex_dot = 0;
-        int      hex_seen = 0;
-        int      discard_first = -1;
-        int      discard_tail_nonzero = 0;
-        int      discard_any_nonzero = 0;
+        int64_t exponent2 = 0;
+        int     after_hex_dot = 0;
+        int     hex_seen = 0;
+        size_t  stored_digits = 0;
 
         p += 2;
         used += 2;
         while (has_room(used, width, width_set) && *p != '\0') {
             int digit;
-            int bit_position;
 
             if (*p == '.') {
                 if (after_hex_dot)
@@ -2452,27 +2541,38 @@ static int parse_float_token(const char **cursor, int width_set, size_t width, d
             if (digit < 0 || digit >= 16)
                 break;
             hex_seen = 1;
-            for (bit_position = 3; bit_position >= 0; bit_position--) {
-                int bit = (digit >> bit_position) & 1;
-
-                if (significand == 0 && bit == 0) {
-                    if (after_hex_dot && exponent2 > -100000)
-                        exponent2--;
-                    continue;
+            if (significand.count == 0) {
+                if (after_hex_dot && exponent2 > -100000)
+                    exponent2 -= 4;
+                if (digit != 0) {
+                    significand.words[0] = (uint32_t) digit;
+                    significand.count = 1u;
+                    stored_digits = 1u;
                 }
-                if (significand <= (((uint64_t) -1) >> 1)) {
-                    significand = (significand << 1) | (uint64_t) bit;
-                    if (after_hex_dot && exponent2 > -100000)
-                        exponent2--;
+            } else if (after_hex_dot) {
+                if (stored_digits < HEX_SIGNIFICAND_DIGITS) {
+                    if (!big_mul_add_small(&significand, 16u, (uint32_t) digit))
+                        return -1;
+                    stored_digits++;
+                    if (exponent2 > -100000)
+                        exponent2 -= 4;
+                    if (exponent2 < -100000)
+                        exponent2 = -100000;
+                } else if (digit != 0) {
+                    sticky = 1;
+                }
+            } else {
+                if (stored_digits < HEX_SIGNIFICAND_DIGITS) {
+                    if (!big_mul_add_small(&significand, 16u, (uint32_t) digit))
+                        return -1;
+                    stored_digits++;
                 } else {
-                    if (!after_hex_dot && exponent2 < 100000)
-                        exponent2++;
-                    if (discard_first < 0)
-                        discard_first = bit;
-                    else if (bit != 0)
-                        discard_tail_nonzero = 1;
-                    if (bit != 0)
-                        discard_any_nonzero = 1;
+                    if (exponent2 < 100000)
+                        exponent2 += 4;
+                    if (exponent2 > 100000)
+                        exponent2 = 100000;
+                    if (digit != 0)
+                        sticky = 1;
                 }
             }
             p++;
@@ -2523,11 +2623,19 @@ static int parse_float_token(const char **cursor, int width_set, size_t width, d
             }
         }
 
-        if (want_long_double)
-            *long_result = hex_to_long_double(significand, exponent2, discard_first, discard_tail_nonzero, negative);
-        else
-            *result = hex_to_double(significand, exponent2, discard_first, discard_tail_nonzero, discard_any_nonzero,
-                                    negative);
+        {
+            int      kind;
+            int      exponent = 0;
+            uint64_t mantissa_low = 0;
+            uint64_t mantissa_high = 0;
+
+            kind = hex_to_binary_components(&significand, big_bit_length(&significand), exponent2, sticky, precision,
+                                            emin, emax, &mantissa_low, &mantissa_high, &exponent);
+            if (kind == FLOAT_CONVERT_ERROR)
+                return -1;
+            assemble_float_result(kind, mantissa_low, mantissa_high, exponent, negative, want_long_double, result,
+                                  long_result);
+        }
         *cursor = p;
         return 1;
     }
@@ -2537,10 +2645,6 @@ static int parse_float_token(const char **cursor, int width_set, size_t width, d
         if (*p == '.') {
             if (after_dot)
                 break;
-            if (pending_zeros > 0) {
-                decimal_flush_zeros(&sig_high, &sig_low, &significand_digits, &decimal_exponent, 0, pending_zeros);
-                pending_zeros = 0;
-            }
             after_dot = 1;
             p++;
             used++;
@@ -2550,39 +2654,38 @@ static int parse_float_token(const char **cursor, int width_set, size_t width, d
             break;
         digit = *p - '0';
         seen_digit = 1;
-        if (significand_digits == 0 && digit == 0) {
+        if (significand.count == 0) {
             if (after_dot && decimal_exponent > -100000)
                 decimal_exponent--;
-        } else if (digit == 0 && significand_digits > 0) {
-            if (pending_zeros < 1000000u)
-                pending_zeros++;
-        } else {
-            if (pending_zeros > 0) {
-                decimal_flush_zeros(&sig_high, &sig_low, &significand_digits, &decimal_exponent, after_dot,
-                                    pending_zeros);
-                pending_zeros = 0;
+            if (digit != 0) {
+                if (!big_mul_add_small(&significand, 10u, (uint32_t) digit))
+                    return -1;
+                significand_digits = 1u;
             }
-            if (significand_digits < 31u) {
-                double product_high;
-                double product_low;
-
-                dd_mul(sig_high, sig_low, 10.0, 0.0, &product_high, &product_low);
-                dd_add(product_high, product_low, (double) digit, 0.0, &sig_high, &sig_low);
+        } else if (after_dot) {
+            if (significand_digits < BIG_DIGITS) {
+                if (!big_mul_add_small(&significand, 10u, (uint32_t) digit))
+                    return -1;
                 significand_digits++;
-                if (after_dot && decimal_exponent > -100000)
+                if (decimal_exponent > -100000)
                     decimal_exponent--;
-            } else if (!after_dot) {
+            } else if (digit != 0) {
+                sticky = 1;
+            }
+        } else {
+            if (significand_digits < BIG_DIGITS) {
+                if (!big_mul_add_small(&significand, 10u, (uint32_t) digit))
+                    return -1;
+                significand_digits++;
+            } else {
                 if (decimal_exponent < 100000)
                     decimal_exponent++;
+                if (digit != 0)
+                    sticky = 1;
             }
         }
         p++;
         used++;
-    }
-    if (pending_zeros > 0) {
-        if (!after_dot)
-            decimal_flush_zeros(&sig_high, &sig_low, &significand_digits, &decimal_exponent, 0, pending_zeros);
-        pending_zeros = 0;
     }
 
     if (!seen_digit) {
@@ -2629,14 +2732,20 @@ static int parse_float_token(const char **cursor, int width_set, size_t width, d
         }
     }
 
-    if (want_long_double) {
-        long double value = decimal_to_long_double(sig_high, sig_low, decimal_exponent);
+    {
+        int      kind = FLOAT_CONVERT_ZERO;
+        int      exponent = 0;
+        uint64_t mantissa_low = 0;
+        uint64_t mantissa_high = 0;
 
-        *long_result = negative ? -value : value;
-    } else {
-        double value = apply_decimal_scale(sig_high, sig_low, decimal_exponent);
-
-        *result = negative ? -value : value;
+        if (significand.count != 0) {
+            kind = decimal_to_binary_components(&significand, decimal_exponent, sticky, significand_digits, precision,
+                                                emin, emax, &mantissa_low, &mantissa_high, &exponent);
+            if (kind == FLOAT_CONVERT_ERROR)
+                return -1;
+        }
+        assemble_float_result(kind, mantissa_low, mantissa_high, exponent, negative, want_long_double, result,
+                              long_result);
     }
     *cursor = p;
     return 1;
@@ -2991,6 +3100,7 @@ static int vsscanf_core(const char *str, const char *fmt, va_list *args) {
             double      value = 0.0;
             long double long_value = 0.0L;
             int         want_long_double = length == LEN_BIG_L;
+            int         want_float = length != LEN_BIG_L && length != LEN_L;
 
             while (is_space_char(*s))
                 s++;
@@ -2999,7 +3109,7 @@ static int vsscanf_core(const char *str, const char *fmt, va_list *args) {
                 break;
             }
             {
-                int status = parse_float_token(&s, width_set, width, &value, &long_value, want_long_double);
+                int status = parse_float_token(&s, width_set, width, &value, &long_value, want_long_double, want_float);
 
                 if (status < 0) {
                     input_failure = 1;
@@ -3064,8 +3174,11 @@ static int vsscanf_core(const char *str, const char *fmt, va_list *args) {
                 s++;
                 consumed++;
             }
-            if (width_set && consumed >= width)
+            if (width_set && consumed >= width) {
+                if (*s == '\0')
+                    input_failure = 1;
                 break;
+            }
             if (*s == '\0') {
                 input_failure = 1;
                 break;

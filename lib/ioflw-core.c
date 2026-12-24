@@ -52,11 +52,28 @@ struct ioflw_win_process_info {
     unsigned long thread_id;
 };
 
+struct ioflw_win_file_info {
+    unsigned long attributes;
+    unsigned long creation_time_low;
+    unsigned long creation_time_high;
+    unsigned long last_access_time_low;
+    unsigned long last_access_time_high;
+    unsigned long last_write_time_low;
+    unsigned long last_write_time_high;
+    unsigned long volume_serial_number;
+    unsigned long file_size_high;
+    unsigned long file_size_low;
+    unsigned long number_of_links;
+    unsigned long file_index_high;
+    unsigned long file_index_low;
+};
+
 IOFLW_WIN_IMPORT unsigned long IOFLW_WINAPI GetLastError(void);
 IOFLW_WIN_IMPORT void *IOFLW_WINAPI CreateFileW(const unsigned short *name, unsigned long access, unsigned long share,
                                                 void *security, unsigned long disposition, unsigned long flags,
                                                 void *template_file);
 IOFLW_WIN_IMPORT int IOFLW_WINAPI   CloseHandle(void *handle);
+IOFLW_WIN_IMPORT int IOFLW_WINAPI   GetFileInformationByHandle(void *handle, struct ioflw_win_file_info *info);
 IOFLW_WIN_IMPORT int IOFLW_WINAPI   ReadFile(void *handle, void *buffer, unsigned long length, unsigned long *read_out,
                                              void *overlapped);
 IOFLW_WIN_IMPORT int IOFLW_WINAPI   WriteFile(void *handle, const void *buffer, unsigned long length,
@@ -68,11 +85,15 @@ IOFLW_WIN_IMPORT int IOFLW_WINAPI SetEndOfFile(void *handle);
 IOFLW_WIN_IMPORT int IOFLW_WINAPI FlushFileBuffers(void *handle);
 IOFLW_WIN_IMPORT void *IOFLW_WINAPI         GetStdHandle(unsigned long which);
 IOFLW_WIN_IMPORT unsigned long IOFLW_WINAPI GetFileType(void *handle);
-IOFLW_WIN_IMPORT int IOFLW_WINAPI CreatePipe(void **read_end, void **write_end, void *security, unsigned long size);
-IOFLW_WIN_IMPORT int IOFLW_WINAPI PeekNamedPipe(void *handle, void *buffer, unsigned long length,
-                                                unsigned long *read_out, unsigned long *available_out,
-                                                unsigned long *left_out);
-IOFLW_WIN_IMPORT int IOFLW_WINAPI SetHandleInformation(void *handle, unsigned long mask, unsigned long flags);
+IOFLW_WIN_IMPORT int IOFLW_WINAPI   CreatePipe(void **read_end, void **write_end, void *security, unsigned long size);
+IOFLW_WIN_IMPORT int IOFLW_WINAPI   PeekNamedPipe(void *handle, void *buffer, unsigned long length,
+                                                  unsigned long *read_out, unsigned long *available_out,
+                                                  unsigned long *left_out);
+IOFLW_WIN_IMPORT int IOFLW_WINAPI   SetHandleInformation(void *handle, unsigned long mask, unsigned long flags);
+IOFLW_WIN_IMPORT void *IOFLW_WINAPI GetCurrentProcess(void);
+IOFLW_WIN_IMPORT int IOFLW_WINAPI   DuplicateHandle(void *source_process, void *source_handle, void *target_process,
+                                                    void **target_handle, unsigned long access, int inherit,
+                                                    unsigned long options);
 IOFLW_WIN_IMPORT unsigned long IOFLW_WINAPI WaitForSingleObject(void *handle, unsigned long timeout);
 IOFLW_WIN_IMPORT void IOFLW_WINAPI          Sleep(unsigned long milliseconds);
 IOFLW_WIN_IMPORT int IOFLW_WINAPI           GetExitCodeProcess(void *process, unsigned long *exit_code);
@@ -87,7 +108,6 @@ IOFLW_WIN_IMPORT int IOFLW_WINAPI CreateProcessW(const unsigned short *applicati
 #    define IOFLW_INVALID_HANDLE ((void *) (intptr_t) -1)
 #    define IOFLW_GENERIC_READ 0x80000000ul
 #    define IOFLW_GENERIC_WRITE 0x40000000ul
-#    define IOFLW_FILE_APPEND_DATA 0x00000004ul
 #    define IOFLW_FILE_SHARE_ALL 0x00000007ul
 #    define IOFLW_OPEN_EXISTING 3ul
 #    define IOFLW_OPEN_ALWAYS 4ul
@@ -95,6 +115,7 @@ IOFLW_WIN_IMPORT int IOFLW_WINAPI CreateProcessW(const unsigned short *applicati
 #    define IOFLW_CREATE_ALWAYS 2ul
 #    define IOFLW_TRUNCATE_EXISTING 5ul
 #    define IOFLW_FILE_ATTRIBUTE_NORMAL 0x00000080ul
+#    define IOFLW_FILE_ATTRIBUTE_DIRECTORY 0x00000010ul
 #    define IOFLW_FILE_FLAG_BACKUP_SEMANTICS 0x02000000ul
 #    define IOFLW_FILE_TYPE_DISK 1ul
 #    define IOFLW_FILE_TYPE_CHAR 2ul
@@ -106,6 +127,7 @@ IOFLW_WIN_IMPORT int IOFLW_WINAPI CreateProcessW(const unsigned short *applicati
 #    define IOFLW_WAIT_TIMEOUT 258ul
 #    define IOFLW_WAIT_FAILED 0xFFFFFFFFul
 #    define IOFLW_HANDLE_FLAG_INHERIT 1ul
+#    define IOFLW_DUPLICATE_SAME_ACCESS 0x00000002ul
 #    define IOFLW_STARTF_USESTDHANDLES 0x00000100ul
 #    define IOFLW_INFINITE 0xFFFFFFFFul
 #    define IOFLW_WIDE_PATH_CAPACITY 512u
@@ -119,6 +141,7 @@ static int handle_is_pipe(void *handle) { return GetFileType(handle) == IOFLW_FI
 #endif
 
 #if IOFLW_OS_POSIX
+#    define IOFLW_F_DUPFD 0
 #    define IOFLW_F_SETFD 2
 #    define IOFLW_FD_CLOEXEC 1
 #    if IOFLW_OS_MACOS
@@ -178,23 +201,32 @@ struct ioflw_os_pollfd {
 #    else
 #        define IOFLW_POLL_COUNT_TYPE unsigned long
 #    endif
-extern int       open(const char *path, int flags, ...);
-extern long      read(int descriptor, void *buffer, size_t length);
-extern long      write(int descriptor, const void *buffer, size_t length);
-extern int       close(int descriptor);
-extern long long lseek(int descriptor, long long offset, int whence);
-extern int       ftruncate(int descriptor, long long length);
-extern int       fsync(int descriptor);
-extern int       fcntl(int descriptor, int command, ...);
-extern int       pipe(int descriptors[2]);
-extern int       poll(struct ioflw_os_pollfd *descriptors, IOFLW_POLL_COUNT_TYPE count, int timeout);
-extern int       kill(int process_id, int signal);
-extern int       waitpid(int process_id, int *status, int options);
-extern int       fork(void);
-extern int       dup2(int old_descriptor, int new_descriptor);
-extern int       execvp(const char *file, const char *const *arguments);
-extern void      _exit(int status);
-extern int       chdir(const char *path);
+#    if IOFLW_OS_MACOS || LONG_MAX == LLONG_MAX
+typedef long long ioflw_off_t;
+#        define IOFLW_OFF_MIN LLONG_MIN
+#        define IOFLW_OFF_MAX LLONG_MAX
+#    else
+typedef long ioflw_off_t;
+#        define IOFLW_OFF_MIN LONG_MIN
+#        define IOFLW_OFF_MAX LONG_MAX
+#    endif
+extern int         open(const char *path, int flags, ...);
+extern long        read(int descriptor, void *buffer, size_t length);
+extern long        write(int descriptor, const void *buffer, size_t length);
+extern int         close(int descriptor);
+extern ioflw_off_t lseek(int descriptor, ioflw_off_t offset, int whence);
+extern int         ftruncate(int descriptor, ioflw_off_t length);
+extern int         fsync(int descriptor);
+extern int         fcntl(int descriptor, int command, ...);
+extern int         pipe(int descriptors[2]);
+extern int         poll(struct ioflw_os_pollfd *descriptors, IOFLW_POLL_COUNT_TYPE count, int timeout);
+extern int         kill(int process_id, int signal);
+extern int         waitpid(int process_id, int *status, int options);
+extern int         fork(void);
+extern int         dup2(int old_descriptor, int new_descriptor);
+extern int         execvp(const char *file, const char *const *arguments);
+extern void        _exit(int status);
+extern int         chdir(const char *path);
 
 #    define IOFLW_WNOHANG 1
 #    define IOFLW_SIGTERM 15
@@ -596,7 +628,7 @@ enum ioflw_status ioflw_open(const char *path, unsigned int flags, struct ioflw_
             access |= IOFLW_GENERIC_READ;
         }
         if ((flags & IOFLW_OPEN_WRITE) != 0) {
-            access |= (flags & IOFLW_OPEN_APPEND) != 0 ? IOFLW_FILE_APPEND_DATA : IOFLW_GENERIC_WRITE;
+            access |= IOFLW_GENERIC_WRITE;
         }
         if ((flags & IOFLW_OPEN_CREATE) != 0) {
             if ((flags & IOFLW_OPEN_EXCLUSIVE) != 0) {
@@ -617,6 +649,20 @@ enum ioflw_status ioflw_open(const char *path, unsigned int flags, struct ioflw_
         handle = CreateFileW(wide_path, access, IOFLW_FILE_SHARE_ALL, NULL, disposition, attributes, NULL);
         if (handle == IOFLW_INVALID_HANDLE) {
             return ioflw_system_status();
+        }
+        if ((flags & IOFLW_OPEN_DIRECTORY) != 0) {
+            struct ioflw_win_file_info information;
+            enum ioflw_status          status;
+
+            if (GetFileInformationByHandle(handle, &information) == 0) {
+                status = ioflw_system_status();
+                (void) CloseHandle(handle);
+                return status;
+            }
+            if ((information.attributes & IOFLW_FILE_ATTRIBUTE_DIRECTORY) == 0) {
+                (void) CloseHandle(handle);
+                return IOFLW_NOT_DIRECTORY;
+            }
         }
         file->native = handle_to_native(handle);
         file->kind = handle_is_pipe(handle) ? IOFLW_FILE_KIND_PIPE : IOFLW_FILE_KIND_DEVICE;
@@ -778,7 +824,8 @@ enum ioflw_status ioflw_read(struct ioflw_file *file, void *buffer, size_t capac
     }
 #elif IOFLW_OS_POSIX
     {
-        long result = read((int) file->native, buffer, capacity);
+        size_t amount = capacity > (size_t) LONG_MAX ? (size_t) LONG_MAX : capacity;
+        long   result = read((int) file->native, buffer, amount);
 
         if (result < 0) {
             return ioflw_system_status();
@@ -806,10 +853,19 @@ enum ioflw_status ioflw_write(struct ioflw_file *file, const void *buffer, size_
     }
 #if IOFLW_OS_WINDOWS
     {
+        void         *handle = handle_from_file(file);
         unsigned long want = length > 0xFFFFFFFFu ? 0xFFFFFFFFu : (unsigned long) length;
         unsigned long wrote = 0;
 
-        if (WriteFile(handle_from_file(file), buffer, want, &wrote, NULL) == 0) {
+        if ((file->flags & IOFLW_OPEN_APPEND) != 0) {
+            struct ioflw_win_large_integer distance;
+
+            distance.quad_part = 0;
+            if (SetFilePointerEx(handle, distance, NULL, IOFLW_SEEK_END) == 0) {
+                return ioflw_system_status();
+            }
+        }
+        if (WriteFile(handle, buffer, want, &wrote, NULL) == 0) {
             return ioflw_system_status();
         }
         *written_out = (size_t) wrote;
@@ -817,7 +873,8 @@ enum ioflw_status ioflw_write(struct ioflw_file *file, const void *buffer, size_
     }
 #elif IOFLW_OS_POSIX
     {
-        long result = write((int) file->native, buffer, length);
+        size_t amount = length > (size_t) LONG_MAX ? (size_t) LONG_MAX : length;
+        long   result = write((int) file->native, buffer, amount);
 
         if (result < 0) {
             return ioflw_system_status();
@@ -853,12 +910,16 @@ enum ioflw_status ioflw_seek(struct ioflw_file *file, long long offset, unsigned
     }
 #elif IOFLW_OS_POSIX
     {
-        long long result = lseek((int) file->native, offset, (int) whence);
+        ioflw_off_t result;
 
+        if (offset < IOFLW_OFF_MIN || offset > IOFLW_OFF_MAX) {
+            return IOFLW_OVERFLOW;
+        }
+        result = lseek((int) file->native, (ioflw_off_t) offset, (int) whence);
         if (result < 0) {
             return ioflw_system_status();
         }
-        *position_out = result;
+        *position_out = (long long) result;
         return IOFLW_OK;
     }
 #else
@@ -903,7 +964,10 @@ enum ioflw_status ioflw_truncate(struct ioflw_file *file, long long size) {
         return result;
     }
 #elif IOFLW_OS_POSIX
-    if (ftruncate((int) file->native, size) != 0) {
+    if (size > IOFLW_OFF_MAX) {
+        return IOFLW_OVERFLOW;
+    }
+    if (ftruncate((int) file->native, (ioflw_off_t) size) != 0) {
         return ioflw_system_status();
     }
     return IOFLW_OK;
@@ -1162,8 +1226,16 @@ static enum ioflw_status async_attempt(struct ioflw_async_request *request) {
             want = available;
         }
         if (ReadFile(handle, request->buffer, want, &got, NULL) == 0) {
-            request->state = IOFLW_ASYNC_FAILED;
-            request->status = ioflw_system_status();
+            enum ioflw_status status = ioflw_system_status();
+
+            if (status == IOFLW_BROKEN_PIPE) {
+                request->transferred = 0;
+                request->state = IOFLW_ASYNC_DONE;
+                request->status = IOFLW_EOF;
+            } else {
+                request->state = IOFLW_ASYNC_FAILED;
+                request->status = status;
+            }
             return IOFLW_OK;
         }
         if (got == 0) {
@@ -1249,28 +1321,34 @@ enum ioflw_status ioflw_async_poll(struct ioflw_async_request *requests, size_t 
     }
     if (timeout_ms != 0) {
         for (;;) {
-            struct ioflw_poll_item      batch_items[16];
-            struct ioflw_async_request *batch_requests[16];
-            size_t                      batch_count = 0;
-            size_t                      ready = 0;
-            size_t                      j;
+            size_t cursor = 0;
+            int    pending_found = 0;
+            int    made_progress = 0;
 
-            for (i = 0; i < count && batch_count < 16; i++) {
-                if (requests[i].state == IOFLW_ASYNC_PENDING) {
-                    batch_requests[batch_count] = &requests[i];
-                    batch_items[batch_count].file = requests[i].file;
-                    batch_items[batch_count].events = requests[i].operation == IOFLW_ASYNC_READ ? IOFLW_EVENT_READ
-                                                                                                : IOFLW_EVENT_WRITE;
-                    batch_items[batch_count].revents = 0;
-                    batch_count++;
+            while (cursor < count) {
+                struct ioflw_poll_item      batch_items[16];
+                struct ioflw_async_request *batch_requests[16];
+                size_t                      batch_count = 0;
+                size_t                      ready = 0;
+                size_t                      j;
+                enum ioflw_status           poll_status;
+
+                while (cursor < count && batch_count < 16) {
+                    if (requests[cursor].state == IOFLW_ASYNC_PENDING) {
+                        batch_requests[batch_count] = &requests[cursor];
+                        batch_items[batch_count].file = requests[cursor].file;
+                        batch_items[batch_count].events =
+                                requests[cursor].operation == IOFLW_ASYNC_READ ? IOFLW_EVENT_READ : IOFLW_EVENT_WRITE;
+                        batch_items[batch_count].revents = 0;
+                        batch_count++;
+                        pending_found = 1;
+                    }
+                    cursor++;
                 }
-            }
-            if (batch_count == 0) {
-                break;
-            }
-            {
-                enum ioflw_status poll_status = ioflw_poll(batch_items, batch_count, remaining, &ready);
-
+                if (batch_count == 0) {
+                    continue;
+                }
+                poll_status = ioflw_poll(batch_items, batch_count, 0, &ready);
                 if (poll_status != IOFLW_OK) {
                     for (i = 0; i < count; i++) {
                         if (requests[i].state == IOFLW_ASYNC_DONE || requests[i].state == IOFLW_ASYNC_FAILED) {
@@ -1279,17 +1357,31 @@ enum ioflw_status ioflw_async_poll(struct ioflw_async_request *requests, size_t 
                     }
                     return poll_status;
                 }
-            }
-            if (ready == 0) {
-                break;
-            }
-            for (j = 0; j < batch_count; j++) {
-                if (batch_items[j].revents != 0 && batch_requests[j]->state == IOFLW_ASYNC_PENDING) {
-                    (void) async_attempt(batch_requests[j]);
+                if (ready == 0) {
+                    continue;
+                }
+                for (j = 0; j < batch_count; j++) {
+                    if (batch_items[j].revents != 0 && batch_requests[j]->state == IOFLW_ASYNC_PENDING) {
+                        (void) async_attempt(batch_requests[j]);
+                        if (batch_requests[j]->state != IOFLW_ASYNC_PENDING) {
+                            made_progress = 1;
+                        }
+                    }
                 }
             }
-            if (timeout_ms > 0) {
+            if (pending_found == 0) {
+                break;
+            }
+            if (made_progress != 0) {
                 remaining = 0;
+                continue;
+            }
+            if (remaining == 0) {
+                break;
+            }
+            delay_one_millisecond();
+            if (remaining > 0) {
+                remaining--;
             }
         }
     }
@@ -1549,6 +1641,22 @@ static enum ioflw_status wide_append_quoted(unsigned short *buffer, size_t capac
         return wide_append_byte(buffer, capacity, position, '"');
     }
 }
+
+static enum ioflw_status duplicate_standard_handle(unsigned long which, void **duplicate_out) {
+    void *source = GetStdHandle(which);
+    void *duplicate = NULL;
+
+    *duplicate_out = NULL;
+    if (source == NULL || source == IOFLW_INVALID_HANDLE) {
+        return IOFLW_OK;
+    }
+    if (DuplicateHandle(GetCurrentProcess(), source, GetCurrentProcess(), &duplicate, 0, 1,
+                        IOFLW_DUPLICATE_SAME_ACCESS) == 0) {
+        return ioflw_system_status();
+    }
+    *duplicate_out = duplicate;
+    return IOFLW_OK;
+}
 #endif
 
 static enum ioflw_status process_close_endpoints(struct ioflw_process *process) {
@@ -1605,6 +1713,9 @@ enum ioflw_status ioflw_process_spawn(const struct ioflw_process_options *option
         void                         *stdout_write = NULL;
         void                         *stderr_read = NULL;
         void                         *stderr_write = NULL;
+        void                         *stdin_duplicate = NULL;
+        void                         *stdout_duplicate = NULL;
+        void                         *stderr_duplicate = NULL;
         struct ioflw_win_startup_info startup;
         struct ioflw_win_process_info info;
         enum ioflw_status             result;
@@ -1720,18 +1831,67 @@ enum ioflw_status ioflw_process_spawn(const struct ioflw_process_options *option
         startup.cb = (unsigned long) sizeof(startup);
         if (inherit_handles != 0) {
             startup.flags = IOFLW_STARTF_USESTDHANDLES;
-            startup.standard_input = options->capture_stdin != 0 ? stdin_read
-                                                                 : GetStdHandle(IOFLW_STANDARD_INPUT_HANDLE);
-            startup.standard_output = options->capture_stdout != 0 ? stdout_write
-                                                                   : GetStdHandle(IOFLW_STANDARD_OUTPUT_HANDLE);
-            startup.standard_error = options->capture_stderr != 0 ? stderr_write
-                                                                  : GetStdHandle(IOFLW_STANDARD_ERROR_HANDLE);
+            result = IOFLW_OK;
+            if (options->capture_stdin == 0) {
+                result = duplicate_standard_handle(IOFLW_STANDARD_INPUT_HANDLE, &stdin_duplicate);
+            }
+            if (result == IOFLW_OK && options->capture_stdout == 0) {
+                result = duplicate_standard_handle(IOFLW_STANDARD_OUTPUT_HANDLE, &stdout_duplicate);
+            }
+            if (result == IOFLW_OK && options->capture_stderr == 0) {
+                result = duplicate_standard_handle(IOFLW_STANDARD_ERROR_HANDLE, &stderr_duplicate);
+            }
+            if (result != IOFLW_OK) {
+                if (stdin_duplicate != NULL) {
+                    (void) CloseHandle(stdin_duplicate);
+                }
+                if (stdout_duplicate != NULL) {
+                    (void) CloseHandle(stdout_duplicate);
+                }
+                if (stderr_duplicate != NULL) {
+                    (void) CloseHandle(stderr_duplicate);
+                }
+                if (stdin_read != NULL) {
+                    (void) CloseHandle(stdin_read);
+                    (void) CloseHandle(stdin_write);
+                }
+                if (stdout_read != NULL) {
+                    (void) CloseHandle(stdout_read);
+                    (void) CloseHandle(stdout_write);
+                }
+                if (stderr_read != NULL) {
+                    (void) CloseHandle(stderr_read);
+                    (void) CloseHandle(stderr_write);
+                }
+                return result;
+            }
+            startup.standard_input =
+                    options->capture_stdin != 0
+                            ? stdin_read
+                            : (stdin_duplicate != NULL ? stdin_duplicate : GetStdHandle(IOFLW_STANDARD_INPUT_HANDLE));
+            startup.standard_output = options->capture_stdout != 0
+                                              ? stdout_write
+                                              : (stdout_duplicate != NULL ? stdout_duplicate
+                                                                          : GetStdHandle(IOFLW_STANDARD_OUTPUT_HANDLE));
+            startup.standard_error =
+                    options->capture_stderr != 0
+                            ? stderr_write
+                            : (stderr_duplicate != NULL ? stderr_duplicate : GetStdHandle(IOFLW_STANDARD_ERROR_HANDLE));
         }
         ioflw_memory_zero(&info, sizeof(info));
         creation_flags = 0;
         if (CreateProcessW(program_wide, command, NULL, NULL, inherit_handles ? 1 : 0, creation_flags, NULL,
                            options_uses_cwd != 0 ? cwd_wide : NULL, &startup, &info) == 0) {
             result = ioflw_system_status();
+            if (stdin_duplicate != NULL) {
+                (void) CloseHandle(stdin_duplicate);
+            }
+            if (stdout_duplicate != NULL) {
+                (void) CloseHandle(stdout_duplicate);
+            }
+            if (stderr_duplicate != NULL) {
+                (void) CloseHandle(stderr_duplicate);
+            }
             if (stdin_read != NULL) {
                 (void) CloseHandle(stdin_read);
                 (void) CloseHandle(stdin_write);
@@ -1747,6 +1907,15 @@ enum ioflw_status ioflw_process_spawn(const struct ioflw_process_options *option
             return result;
         }
         (void) CloseHandle(info.thread);
+        if (stdin_duplicate != NULL) {
+            (void) CloseHandle(stdin_duplicate);
+        }
+        if (stdout_duplicate != NULL) {
+            (void) CloseHandle(stdout_duplicate);
+        }
+        if (stderr_duplicate != NULL) {
+            (void) CloseHandle(stderr_duplicate);
+        }
         if (stdin_read != NULL) {
             (void) CloseHandle(stdin_read);
         }
@@ -1842,7 +2011,30 @@ enum ioflw_status ioflw_process_spawn(const struct ioflw_process_options *option
             return result;
         }
         if (process_id == 0) {
-            if (options->capture_stdin != 0 && dup2(stdin_descriptors[0], 0) < 0) {
+            int   *descriptor_slots[6];
+            size_t slot;
+
+            descriptor_slots[0] = &stdin_descriptors[0];
+            descriptor_slots[1] = &stdin_descriptors[1];
+            descriptor_slots[2] = &stdout_descriptors[0];
+            descriptor_slots[3] = &stdout_descriptors[1];
+            descriptor_slots[4] = &stderr_descriptors[0];
+            descriptor_slots[5] = &stderr_descriptors[1];
+            for (slot = 0; slot < 6; slot++) {
+                int descriptor = *descriptor_slots[slot];
+
+                if (descriptor >= 0 && descriptor <= 2) {
+                    int moved = fcntl(descriptor, IOFLW_F_DUPFD, 3);
+
+                    if (moved < 0) {
+                        child_error = 1;
+                        break;
+                    }
+                    (void) close(descriptor);
+                    *descriptor_slots[slot] = moved;
+                }
+            }
+            if (!child_error && options->capture_stdin != 0 && dup2(stdin_descriptors[0], 0) < 0) {
                 child_error = 1;
             }
             if (!child_error && options->capture_stdout != 0 && dup2(stdout_descriptors[1], 1) < 0) {
@@ -1851,17 +2043,10 @@ enum ioflw_status ioflw_process_spawn(const struct ioflw_process_options *option
             if (!child_error && options->capture_stderr != 0 && dup2(stderr_descriptors[1], 2) < 0) {
                 child_error = 1;
             }
-            if (stdin_descriptors[0] >= 0) {
-                (void) close(stdin_descriptors[0]);
-                (void) close(stdin_descriptors[1]);
-            }
-            if (stdout_descriptors[0] >= 0) {
-                (void) close(stdout_descriptors[0]);
-                (void) close(stdout_descriptors[1]);
-            }
-            if (stderr_descriptors[0] >= 0) {
-                (void) close(stderr_descriptors[0]);
-                (void) close(stderr_descriptors[1]);
+            for (slot = 0; slot < 6; slot++) {
+                if (*descriptor_slots[slot] >= 0) {
+                    (void) close(*descriptor_slots[slot]);
+                }
             }
             if (child_error || (options->working_directory != NULL && options->working_directory[0] != '\0' &&
                                 chdir(options->working_directory) != 0)) {

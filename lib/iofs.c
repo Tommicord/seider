@@ -98,6 +98,7 @@ IOFLW_WIN_IMPORT int IOFLW_WINAPI           SetCurrentDirectoryW(const unsigned 
 extern int       open(const char *path, int flags, ...);
 extern int       close(int descriptor);
 extern long long lseek(int descriptor, long long offset, int whence);
+extern long long lseek64(int descriptor, long long offset, int whence);
 extern int       mkdir(const char *path, unsigned int mode);
 extern int       rmdir(const char *path);
 extern int       unlink(const char *path);
@@ -105,6 +106,11 @@ extern int       rename(const char *old_path, const char *new_path);
 extern int       access(const char *path, int mode);
 extern int       chdir(const char *path);
 extern char     *getcwd(char *buffer, size_t capacity);
+#    if !IOFLW_OS_MACOS && !defined(__LP64__) && !defined(_LP64)
+#        define IOFLW_LSEEK lseek64
+#    else
+#        define IOFLW_LSEEK lseek
+#    endif
 #    if IOFLW_OS_MACOS
 extern int getdirentries(int descriptor, char *buffer, int length, long *base);
 #    else
@@ -141,6 +147,80 @@ static char path_separator_character(void) {
 #endif
 }
 
+#if IOFLW_OS_WINDOWS
+static int path_is_drive_letter(char character) {
+    return (character >= 'A' && character <= 'Z') || (character >= 'a' && character <= 'z');
+}
+
+/* Returns the length of the Windows root prefix, or zero for relative paths. */
+static size_t path_root_length(const char *path, size_t length) {
+    size_t position;
+
+    if (length == 0) {
+        return 0;
+    }
+    if (path_separator_matches(path[0])) {
+        if (length >= 2u && path_separator_matches(path[1])) {
+            if (length <= 2u || path_separator_matches(path[2])) {
+                return 1u;
+            }
+            if (length >= 4u && (path[2] == '?' || path[2] == '.') && path_separator_matches(path[3])) {
+                if (length >= 8u && (path[4] == 'U' || path[4] == 'u') && (path[5] == 'N' || path[5] == 'n') &&
+                    (path[6] == 'C' || path[6] == 'c') && path_separator_matches(path[7])) {
+                    position = 8u;
+                    while (position < length && !path_separator_matches(path[position])) {
+                        position++;
+                    }
+                    if (position >= length) {
+                        return length;
+                    }
+                    while (position < length && path_separator_matches(path[position])) {
+                        position++;
+                    }
+                    if (position >= length) {
+                        return length;
+                    }
+                    while (position < length && !path_separator_matches(path[position])) {
+                        position++;
+                    }
+                    return position;
+                }
+                position = 4u;
+                while (position < length && !path_separator_matches(path[position])) {
+                    position++;
+                }
+                return position < length ? position + 1u : length;
+            }
+            position = 2u;
+            while (position < length && !path_separator_matches(path[position])) {
+                position++;
+            }
+            if (position >= length) {
+                return length;
+            }
+            while (position < length && path_separator_matches(path[position])) {
+                position++;
+            }
+            if (position >= length) {
+                return length;
+            }
+            while (position < length && !path_separator_matches(path[position])) {
+                position++;
+            }
+            return position;
+        }
+        return 1u;
+    }
+    if (length >= 2u && path_is_drive_letter(path[0]) && path[1] == ':') {
+        if (length >= 3u && path_separator_matches(path[2])) {
+            return 3u;
+        }
+        return 2u;
+    }
+    return 0;
+}
+#endif
+
 static enum ioflw_status path_copy_result(char *output, size_t capacity, size_t *length_out, const char *source,
                                           size_t length) {
     if (output == NULL || length_out == NULL || capacity == 0) {
@@ -165,8 +245,7 @@ int ioflw_path_is_absolute(const char *path) {
     if (path[0] == '\\' || path[0] == '/') {
         return 1;
     }
-    if (((path[0] >= 'A' && path[0] <= 'Z') || (path[0] >= 'a' && path[0] <= 'z')) && path[1] == ':' &&
-        path_separator_matches(path[2])) {
+    if (path_is_drive_letter(path[0]) && path[1] == ':' && path_separator_matches(path[2])) {
         return 1;
     }
     return 0;
@@ -195,6 +274,11 @@ enum ioflw_status ioflw_path_join(char *output, size_t capacity, size_t *length_
                                 name[0] == '\0' ? base_length : name_length);
     }
     needs_separator = !path_separator_matches(base[base_length - 1]);
+#if IOFLW_OS_WINDOWS
+    if (base_length == 2u && path_is_drive_letter(base[0]) && base[1] == ':') {
+        needs_separator = 0;
+    }
+#endif
     if (base_length > (size_t) -1 - name_length - 1u) {
         return IOFLW_OVERFLOW;
     }
@@ -218,6 +302,9 @@ enum ioflw_status ioflw_path_parent(char *output, size_t capacity, size_t *lengt
     size_t last_separator = 0;
     int    found_separator = 0;
     size_t i;
+#if IOFLW_OS_WINDOWS
+    size_t root_length;
+#endif
 
     if (length_out != NULL) {
         *length_out = 0;
@@ -226,10 +313,13 @@ enum ioflw_status ioflw_path_parent(char *output, size_t capacity, size_t *lengt
         return IOFLW_INVALID_ARGUMENT;
     }
     length = ioflw_cstring_length(path);
+#if IOFLW_OS_WINDOWS
+    root_length = path_root_length(path, length);
+#endif
     end = length;
     while (end > 0 && path_separator_matches(path[end - 1])) {
 #if IOFLW_OS_WINDOWS
-        if (end == 3 && path[1] == ':') {
+        if (end == root_length) {
             break;
         }
 #endif
@@ -248,14 +338,14 @@ enum ioflw_status ioflw_path_parent(char *output, size_t capacity, size_t *lengt
     if (!found_separator) {
         return path_copy_result(output, capacity, length_out, ".", 1);
     }
+#if IOFLW_OS_WINDOWS
+    if (root_length > 0u && last_separator < root_length && end >= root_length) {
+        return path_copy_result(output, capacity, length_out, path, root_length);
+    }
+#endif
     if (last_separator == 0) {
         return path_copy_result(output, capacity, length_out, path, 1);
     }
-#if IOFLW_OS_WINDOWS
-    if (last_separator == 2 && path[1] == ':') {
-        return path_copy_result(output, capacity, length_out, path, 3);
-    }
-#endif
     return path_copy_result(output, capacity, length_out, path, last_separator);
 }
 
@@ -263,6 +353,9 @@ enum ioflw_status ioflw_path_basename(char *output, size_t capacity, size_t *len
     size_t length;
     size_t end;
     size_t start;
+#if IOFLW_OS_WINDOWS
+    size_t root_length;
+#endif
 
     if (length_out != NULL) {
         *length_out = 0;
@@ -271,10 +364,13 @@ enum ioflw_status ioflw_path_basename(char *output, size_t capacity, size_t *len
         return IOFLW_INVALID_ARGUMENT;
     }
     length = ioflw_cstring_length(path);
+#if IOFLW_OS_WINDOWS
+    root_length = path_root_length(path, length);
+#endif
     end = length;
     while (end > 0 && path_separator_matches(path[end - 1])) {
 #if IOFLW_OS_WINDOWS
-        if (end == 3 && path[1] == ':') {
+        if (end == root_length) {
             break;
         }
 #endif
@@ -434,7 +530,7 @@ enum ioflw_status ioflw_path_info(const char *path, struct ioflw_path_info *info
             return ioflw_system_status();
         }
         {
-            long long size = lseek(descriptor, 0, 2);
+            long long size = IOFLW_LSEEK(descriptor, 0, 2);
 
             if (size < 0) {
                 info->kind = IOFLW_KIND_OTHER;
@@ -669,7 +765,8 @@ enum ioflw_status ioflw_opendir(struct ioflw_directory *directory, const char *p
                 return IOFLW_NOT_DIRECTORY;
             }
         }
-        if (pattern_length == 0 || (wide[pattern_length - 1] != '\\' && wide[pattern_length - 1] != '/')) {
+        if (pattern_length == 0 ||
+            (wide[pattern_length - 1] != '\\' && wide[pattern_length - 1] != '/' && wide[pattern_length - 1] != ':')) {
             if (pattern_length + 2u >= IOFLW_WIDE_PATH_CAPACITY) {
                 return IOFLW_NAME_TOO_LONG;
             }
@@ -782,6 +879,14 @@ static unsigned int directory_kind_from_type(unsigned char type) {
             return IOFLW_KIND_OTHER;
     }
 }
+
+static size_t directory_read_u16(const unsigned char *bytes) {
+#    if defined(__BYTE_ORDER__) && defined(__ORDER_BIG_ENDIAN__) && __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
+    return ((size_t) bytes[0] << 8) | (size_t) bytes[1];
+#    else
+    return (size_t) bytes[0] | ((size_t) bytes[1] << 8);
+#    endif
+}
 #endif
 
 enum ioflw_status ioflw_nextdir(struct ioflw_directory *directory, char *name, size_t capacity, size_t *length_out,
@@ -863,10 +968,11 @@ enum ioflw_status ioflw_nextdir(struct ioflw_directory *directory, char *name, s
                 if (remaining < 21u) {
                     return IOFLW_IO_ERROR;
                 }
-                record_length = (size_t) entry[16] | ((size_t) entry[17] << 8);
-                name_length = (size_t) entry[18] | ((size_t) entry[19] << 8);
+                record_length = directory_read_u16(entry + 16);
+                name_length = directory_read_u16(entry + 18);
                 type = entry[20];
-                if (record_length < 21u || record_length > remaining || name_length > record_length - 21u) {
+                if (record_length < 21u || record_length > remaining || name_length == 0u ||
+                    name_length > record_length - 21u) {
                     return IOFLW_IO_ERROR;
                 }
                 if (directory_name_is_dot((const char *) (entry + 21), name_length)) {
@@ -894,7 +1000,7 @@ enum ioflw_status ioflw_nextdir(struct ioflw_directory *directory, char *name, s
                 return IOFLW_OK;
             }
             {
-                int  space = capacity > (size_t) INT_MAX ? INT_MAX : (int) capacity;
+                int  space = directory->capacity > (size_t) INT_MAX ? INT_MAX : (int) directory->capacity;
                 long base = 0;
                 int  got = getdirentries((int) directory->native, (char *) directory->buffer, space, &base);
 
@@ -928,7 +1034,7 @@ enum ioflw_status ioflw_nextdir(struct ioflw_directory *directory, char *name, s
                 if (remaining < 19u) {
                     return IOFLW_IO_ERROR;
                 }
-                record_length = (size_t) entry[16] | ((size_t) entry[17] << 8);
+                record_length = directory_read_u16(entry + 16);
                 type = entry[18];
                 if (record_length < 20u || record_length > remaining) {
                     return IOFLW_IO_ERROR;
@@ -937,7 +1043,7 @@ enum ioflw_status ioflw_nextdir(struct ioflw_directory *directory, char *name, s
                 while (name_length < maximum_name && entry[19u + name_length] != 0) {
                     name_length++;
                 }
-                if (name_length == maximum_name) {
+                if (name_length == 0u || name_length == maximum_name) {
                     return IOFLW_IO_ERROR;
                 }
                 if (directory_name_is_dot((const char *) (entry + 19), name_length)) {
@@ -965,8 +1071,9 @@ enum ioflw_status ioflw_nextdir(struct ioflw_directory *directory, char *name, s
                 return IOFLW_OK;
             }
             {
-                long result = syscall(IOFLW_SYS_GETDENTS64, (long) directory->native, directory->buffer,
-                                      (unsigned long) capacity);
+                size_t space = directory->capacity > (size_t) INT_MAX ? (size_t) INT_MAX : directory->capacity;
+                long   result = syscall(IOFLW_SYS_GETDENTS64, (long) directory->native, directory->buffer,
+                                        (unsigned long) space);
 
                 if (result < 0) {
                     return ioflw_system_status();

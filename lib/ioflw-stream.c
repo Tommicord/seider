@@ -396,11 +396,18 @@ enum ioflw_status ioflw_stream_putc(struct ioflw_stream *stream, int character) 
 }
 
 enum ioflw_status ioflw_stream_ungetc(struct ioflw_stream *stream, int character) {
-    if (!stream_is_open(stream)) {
+    if (!stream_is_open(stream) || (stream->file.flags & IOFLW_OPEN_READ) == 0) {
         return IOFLW_INVALID_ARGUMENT;
     }
     if (character == -1 || stream->unget_character != -1) {
         return stream_record(stream, IOFLW_INVALID_ARGUMENT);
+    }
+    if (stream->write_length > 0) {
+        enum ioflw_status status = stream_flush_write(stream);
+
+        if (status != IOFLW_OK) {
+            return stream_record(stream, status);
+        }
     }
     stream->unget_character = (int) (unsigned char) character;
     return stream_record(stream, IOFLW_OK);
@@ -448,6 +455,10 @@ enum ioflw_status ioflw_stream_gets(struct ioflw_stream *stream, char *buffer, s
     *length_out = total;
     if (total > 0 && status == IOFLW_EOF) {
         stream->last_status = IOFLW_EOF;
+        return IOFLW_OK;
+    }
+    if (total > 0 && status == IOFLW_WOULD_BLOCK) {
+        stream->last_status = IOFLW_OK;
         return IOFLW_OK;
     }
     return status;
