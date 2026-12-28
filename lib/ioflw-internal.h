@@ -37,11 +37,6 @@ typedef __SIZE_TYPE__ size_t;
 
 struct ioflw_file;
 
-void   ioflw_memory_copy(void *destination, const void *source, size_t length);
-void   ioflw_memory_zero(void *destination, size_t length);
-int    ioflw_memory_equal(const void *left, const void *right, size_t length);
-size_t ioflw_cstring_length(const char *text);
-
 enum ioflw_status ioflw_system_status(void);
 
 #if IOFLW_OS_WINDOWS

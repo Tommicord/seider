@@ -3,6 +3,7 @@
 #include <limits.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <string.h>
 
 #include <seider/ioflw.h>
 
@@ -242,49 +243,6 @@ extern int         chdir(const char *path);
 #define IOFLW_PROCESS_STATE_RUNNING 1u
 #define IOFLW_PROCESS_STATE_REAPED 2u
 
-void ioflw_memory_copy(void *destination, const void *source, size_t length) {
-    unsigned char       *out = (unsigned char *) destination;
-    const unsigned char *in = (const unsigned char *) source;
-    size_t               i;
-
-    for (i = 0; i < length; i++) {
-        out[i] = in[i];
-    }
-}
-
-void ioflw_memory_zero(void *destination, size_t length) {
-    unsigned char *out = (unsigned char *) destination;
-    size_t         i;
-
-    for (i = 0; i < length; i++) {
-        out[i] = 0;
-    }
-}
-
-int ioflw_memory_equal(const void *left, const void *right, size_t length) {
-    const unsigned char *a = (const unsigned char *) left;
-    const unsigned char *b = (const unsigned char *) right;
-    size_t               i;
-
-    for (i = 0; i < length; i++) {
-        if (a[i] != b[i]) {
-            return 0;
-        }
-    }
-    return 1;
-}
-
-size_t ioflw_cstring_length(const char *text) {
-    size_t length = 0;
-    if (text == NULL) {
-        return 0;
-    }
-    while (text[length] != '\0') {
-        length++;
-    }
-    return length;
-}
-
 const char *ioflw_status_name(enum ioflw_status status) {
     switch (status) {
         case IOFLW_OK:
@@ -418,8 +376,6 @@ enum ioflw_status ioflw_system_status(void) {
         default:
             return IOFLW_IO_ERROR;
     }
-#else
-    return IOFLW_UNSUPPORTED;
 #endif
 }
 
@@ -709,8 +665,6 @@ enum ioflw_status ioflw_open(const char *path, unsigned int flags, struct ioflw_
         file->reserved = 0;
         return IOFLW_OK;
     }
-#else
-    return IOFLW_UNSUPPORTED;
 #endif
 }
 
@@ -747,8 +701,6 @@ enum ioflw_status ioflw_open_standard(unsigned int which, struct ioflw_file *fil
     file->is_standard = 1;
     file->reserved = 0;
     return IOFLW_OK;
-#else
-    return IOFLW_UNSUPPORTED;
 #endif
 }
 
@@ -836,8 +788,6 @@ enum ioflw_status ioflw_read(struct ioflw_file *file, void *buffer, size_t capac
         *read_out = (size_t) result;
         return IOFLW_OK;
     }
-#else
-    return IOFLW_UNSUPPORTED;
 #endif
 }
 
@@ -882,8 +832,6 @@ enum ioflw_status ioflw_write(struct ioflw_file *file, const void *buffer, size_
         *written_out = (size_t) result;
         return IOFLW_OK;
     }
-#else
-    return IOFLW_UNSUPPORTED;
 #endif
 }
 
@@ -922,8 +870,6 @@ enum ioflw_status ioflw_seek(struct ioflw_file *file, long long offset, unsigned
         *position_out = (long long) result;
         return IOFLW_OK;
     }
-#else
-    return IOFLW_UNSUPPORTED;
 #endif
 }
 
@@ -971,8 +917,6 @@ enum ioflw_status ioflw_truncate(struct ioflw_file *file, long long size) {
         return ioflw_system_status();
     }
     return IOFLW_OK;
-#else
-    return IOFLW_UNSUPPORTED;
 #endif
 }
 
@@ -990,8 +934,6 @@ enum ioflw_status ioflw_sync(struct ioflw_file *file) {
         return ioflw_system_status();
     }
     return IOFLW_OK;
-#else
-    return IOFLW_UNSUPPORTED;
 #endif
 }
 
@@ -1028,9 +970,7 @@ enum ioflw_status ioflw_set_nonblocking(struct ioflw_file *file, int enable) {
         }
         return IOFLW_OK;
     }
-#else
-    (void) enable;
-    return IOFLW_UNSUPPORTED;
+
 #endif
 }
 
@@ -1474,8 +1414,6 @@ enum ioflw_status ioflw_pipe_open(struct ioflw_file *read_end, struct ioflw_file
         write_end->is_standard = 0;
         return IOFLW_OK;
     }
-#else
-    return IOFLW_UNSUPPORTED;
 #endif
 }
 
@@ -1827,7 +1765,7 @@ enum ioflw_status ioflw_process_spawn(const struct ioflw_process_options *option
             }
             inherit_handles = 1;
         }
-        ioflw_memory_zero(&startup, sizeof(startup));
+        memset(&startup, 0, sizeof(startup));
         startup.cb = (unsigned long) sizeof(startup);
         if (inherit_handles != 0) {
             startup.flags = IOFLW_STARTF_USESTDHANDLES;
@@ -1878,7 +1816,7 @@ enum ioflw_status ioflw_process_spawn(const struct ioflw_process_options *option
                             ? stderr_write
                             : (stderr_duplicate != NULL ? stderr_duplicate : GetStdHandle(IOFLW_STANDARD_ERROR_HANDLE));
         }
-        ioflw_memory_zero(&info, sizeof(info));
+        memset(&info, 0, sizeof(info));
         creation_flags = 0;
         if (CreateProcessW(program_wide, command, NULL, NULL, inherit_handles ? 1 : 0, creation_flags, NULL,
                            options_uses_cwd != 0 ? cwd_wide : NULL, &startup, &info) == 0) {
@@ -2087,9 +2025,7 @@ enum ioflw_status ioflw_process_spawn(const struct ioflw_process_options *option
         process->state = IOFLW_PROCESS_STATE_RUNNING;
         return IOFLW_OK;
     }
-#else
-    (void) options;
-    return IOFLW_UNSUPPORTED;
+
 #endif
 }
 
@@ -2181,9 +2117,7 @@ enum ioflw_status ioflw_process_wait(struct ioflw_process *process, long long ti
         process->state = IOFLW_PROCESS_STATE_REAPED;
         return IOFLW_OK;
     }
-#else
-    (void) timeout_ms;
-    return IOFLW_UNSUPPORTED;
+
 #endif
 }
 
@@ -2202,9 +2136,7 @@ enum ioflw_status ioflw_process_kill(struct ioflw_process *process, int force) {
         return ioflw_system_status();
     }
     return IOFLW_OK;
-#else
-    (void) force;
-    return IOFLW_UNSUPPORTED;
+
 #endif
 }
 

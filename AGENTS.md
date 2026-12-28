@@ -32,7 +32,6 @@ These constraints are what make the product what it is. They are not style prefe
 
 | Constraint             | What it means in practice                                                                                                                                                    |
 | ---------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Freestanding C17       | Builds under `-ffreestanding` and `-fnostdlib`: no libc, hosted runtime, or system library, and no hosted functions like `memcpy`, `memset`, `strlen`, `printf`, or `qsort`. |
 | No heap                | No `malloc`, `calloc`, `realloc`, `free`, `strdup`, or any wrapper, and no hand-written allocator. Work from stack storage and streaming passes over the input buffer.       |
 | Deterministic analysis | Same inputs yield identical results, ordering, and fingerprints. An unavailable input or adapter is `skipped`, never `clean` or passed; nothing emits a `safe` verdict.      |
 | Local-first and static | The core does not execute repository code, access the network by default, or upload source. Adapters stay external binaries, invoked only when configured, never bundled.    |
@@ -66,7 +65,7 @@ make help               # list all targets and variables
 ```
 
 Compiler flags belong to the Makefile, not to a local invocation: C17 with `-Wall -Wextra -Wpedantic`, plus
-`-ffreestanding -fno-builtin -fno-stack-protector -fdata-sections -ffunction-sections`, `-O2 -DNDEBUG` in release, and
+`-fno-stack-protector -fdata-sections -ffunction-sections`, `-O2 -DNDEBUG` in release, and
 `-O0 -g3 -DDEBUG -fno-omit-frame-pointer` in debug. If a build needs different flags, change the Makefile rather than passing them by hand.
 
 | Variable                        | Effect                                                      |
@@ -81,7 +80,7 @@ Compiler flags belong to the Makefile, not to a local invocation: C17 with `-Wal
 
 ## Writing C
 
-The code must stay valid under `-ffreestanding` and portable across GCC and Clang on Linux, macOS, and Windows (MinGW-w64). Write standard C17 only:
+The code must stay portable across GCC and Clang on Linux, macOS, and Windows (MinGW-w64). Write standard C17 only:
 no compiler extensions, no POSIX-only behavior, no typedef struct/enum/union, and no undefined behavior. Header files guards must start and end with double underscore
 for preventing collisions.
 

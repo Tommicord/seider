@@ -5,6 +5,7 @@
 #include <stdarg.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <string.h>
 
 #include <seider/sprintf.h>
 
@@ -68,7 +69,6 @@ static void out_write(struct out_buf *out, const char *data, size_t len) {
     size_t start = out->pos;
     size_t available;
     size_t copy;
-    size_t i;
 
     if (len == 0)
         return;
@@ -76,8 +76,7 @@ static void out_write(struct out_buf *out, const char *data, size_t len) {
     if (out->cap > 1 && start < out->cap - 1) {
         available = out->cap - 1 - start;
         copy = len < available ? len : available;
-        for (i = 0; i < copy; i++)
-            out->buf[start + i] = data[i];
+        memcpy(out->buf + start, data, copy);
     }
 }
 
@@ -85,7 +84,6 @@ static void out_repeat(struct out_buf *out, char c, size_t count) {
     size_t start = out->pos;
     size_t available;
     size_t fill;
-    size_t i;
 
     if (count == 0)
         return;
@@ -93,8 +91,7 @@ static void out_repeat(struct out_buf *out, char c, size_t count) {
     if (out->cap > 1 && start < out->cap - 1) {
         available = out->cap - 1 - start;
         fill = count < available ? count : available;
-        for (i = 0; i < fill; i++)
-            out->buf[start + i] = c;
+        memset(out->buf + start, c, fill);
     }
 }
 
@@ -1409,15 +1406,10 @@ static int format_core(struct out_buf *out, const char *fmt, va_list *args) {
                 } else {
                     char       *arg = va_arg(*args, char *);
                     const char *text = arg != NULL ? arg : "(null)";
-                    size_t      len = 0;
+                    size_t      len = strlen(text);
 
-                    if (precision_set) {
-                        while (len < precision && text[len] != '\0')
-                            len++;
-                    } else {
-                        while (text[len] != '\0')
-                            len++;
-                    }
+                    if (precision_set && len > precision)
+                        len = precision;
                     format_text(out, text, len, flags & FMT_LEFT, width);
                 }
                 break;
@@ -2949,22 +2941,17 @@ static int vsscanf_core(const char *str, const char *fmt, va_list *args) {
                 if (!suppress)
                     matches++;
             } else {
-                size_t available = 0;
-                size_t i;
+                size_t length = strlen(s);
                 char  *dest = NULL;
 
-                while (available < count && s[available] != '\0')
-                    available++;
-                if (available < count) {
+                if (length < count) {
                     input_failure = 1;
                     break;
                 }
                 if (!suppress)
                     dest = va_arg(*args, char *);
-                if (dest != NULL) {
-                    for (i = 0; i < count; i++)
-                        dest[i] = s[i];
-                }
+                if (dest != NULL)
+                    memcpy(dest, s, count);
                 s += count;
                 if (!suppress)
                     matches++;

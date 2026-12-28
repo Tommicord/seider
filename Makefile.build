@@ -14,6 +14,13 @@ ifeq ($(strip $(SOURCE_LOCATION)),)
   $(error SOURCE_LOCATION must be set before including Makefile.build)
 endif
 
+ifneq ($(OS),Windows_NT)
+  HOST_UNAME_S := $(shell uname -s 2>/dev/null)
+  ifeq ($(filter $(HOST_UNAME_S),Linux Darwin FreeBSD OpenBSD NetBSD DragonFly SunOS AIX HP-UX),)
+    $(error Unsupported target platform: $(if $(strip $(HOST_UNAME_S)),$(HOST_UNAME_S),unknown); only Windows and Unix are supported)
+  endif
+endif
+
 COMPILE_FLAGS ?= $(CFLAGS) $(EXTRA_CFLAGS) $(TYPE_CFLAGS) $(SAN_FLAGS) $(LTO_FLAGS) $(CPPFLAGS)
 
 ifeq ($(NODEP),yes)

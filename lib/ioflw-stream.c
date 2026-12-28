@@ -3,6 +3,7 @@
 #include <limits.h>
 #include <stdarg.h>
 #include <stddef.h>
+#include <string.h>
 
 #include <seider/ioflw.h>
 #include <seider/sprintf.h>
@@ -107,7 +108,7 @@ static enum ioflw_status stream_flush_write(struct ioflw_stream *stream) {
 
         if (written > 0) {
             if (written < stream->write_length) {
-                ioflw_memory_copy(stream->buffer, stream->buffer + written, stream->write_length - written);
+                memmove(stream->buffer, stream->buffer + written, stream->write_length - written);
                 stream->write_length -= written;
             } else {
                 stream->write_length = 0;
@@ -215,7 +216,7 @@ enum ioflw_status ioflw_stream_read(struct ioflw_stream *stream, void *buffer, s
                 size_t wanted = capacity - total;
                 size_t copy = wanted < available ? wanted : available;
 
-                ioflw_memory_copy(out + total, stream->buffer + stream->read_position, copy);
+                memcpy(out + total, stream->buffer + stream->read_position, copy);
                 stream->read_position += copy;
                 total += copy;
                 if (total == capacity) {
@@ -328,7 +329,7 @@ enum ioflw_status ioflw_stream_write(struct ioflw_stream *stream, const void *bu
                     }
                 }
             }
-            ioflw_memory_copy(stream->buffer + stream->write_length, input + total, chunk);
+            memcpy(stream->buffer + stream->write_length, input + total, chunk);
             stream->write_length += chunk;
             total += chunk;
             if (saw_newline != 0) {
@@ -421,7 +422,7 @@ enum ioflw_status ioflw_stream_puts(struct ioflw_stream *stream, const char *tex
     if (text == NULL) {
         return IOFLW_INVALID_ARGUMENT;
     }
-    length = ioflw_cstring_length(text);
+    length = strlen(text);
     status = ioflw_stream_write(stream, text, length, &written);
     if (status != IOFLW_OK) {
         return status;

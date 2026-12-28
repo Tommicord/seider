@@ -2,6 +2,7 @@
 
 #include <stddef.h>
 #include <stdint.h>
+#include <string.h>
 
 #include <seider/stkwalk.h>
 
@@ -100,12 +101,6 @@ typedef union {
 #endif
 #define STKWALK_SIZE_MAX ((size_t) -1)
 
-#if STKWALK_ELF || STKWALK_APPLE_UNWIND || STKWALK_WINDOWS_UNWIND || STKWALK_SHARED_WALK
-#    define STKWALK_NEEDS_MEMORY 1
-#else
-#    define STKWALK_NEEDS_MEMORY 0
-#endif
-
 typedef struct {
     size_t gpr[64];
     size_t ip;
@@ -116,16 +111,6 @@ typedef struct {
     size_t sp;
     int    stop;
 } unwind_state_t;
-
-#if STKWALK_NEEDS_MEMORY
-static void zero_bytes(void *ptr, size_t len) {
-    u8    *bytes = (u8 *) ptr;
-    size_t i;
-    for (i = 0; i < len; i++) {
-        bytes[i] = 0;
-    }
-}
-#endif
 
 #if STKWALK_ELF || STKWALK_APPLE_UNWIND
 static int add_overflow(size_t a, size_t b, size_t *out) {
@@ -273,7 +258,7 @@ static int is_readable(size_t addr) {
     struct stkwalk_memory_basic_information info;
     size_t                                  written;
     u32                                     protection;
-    zero_bytes(&info, sizeof(info));
+    memset(&info, 0, sizeof(info));
     written = VirtualQuery((const void *) addr, &info, sizeof(info));
     if (written == 0 || info.state != mem_commit || (info.protect & page_guard) != 0) {
         return 0;
@@ -354,7 +339,7 @@ static int capture_arch(regs_t *regs) {
 
 static int capture_current(unwind_state_t *state) {
     size_t sp_index;
-    zero_bytes(state, sizeof(*state));
+    memset(state, 0, sizeof(*state));
     if (!capture_arch(&state->regs)) {
         return 0;
     }
@@ -2330,7 +2315,7 @@ static int apply_rules(const cf_state_t *state, const regs_t *regs, const cie_t 
     if (next_ip == 0) {
         return 0;
     }
-    zero_bytes(out, sizeof(*out));
+    memset(out, 0, sizeof(*out));
     out->regs = new_regs;
     out->regs.ip = next_ip;
     out->sp = cfa;
@@ -2499,16 +2484,10 @@ static int elf_parse_hdr_for_eh_frame(size_t hdr, size_t hdr_len, const elf_phdr
 }
 
 static int cstr_equals(const u8 *data, size_t len, size_t off, const char *literal, size_t literal_len) {
-    size_t i;
     if (off > len || len - off <= literal_len) {
         return 0;
     }
-    for (i = 0; i < literal_len; i++) {
-        if (data[off + i] != (u8) literal[i]) {
-            return 0;
-        }
-    }
-    return data[off + literal_len] == 0;
+    return memcmp(data + off, literal, literal_len) == 0 && data[off + literal_len] == 0;
 }
 
 static void elf_sections_eh_frame(size_t bias, const elf_phdr_t *phdrs, size_t phnum, size_t *eh_addr_out,
@@ -2537,7 +2516,7 @@ static void elf_sections_eh_frame(size_t bias, const elf_phdr_t *phdrs, size_t p
     size_t    hdr_addr = 0;
     size_t    hdr_len = 0;
 
-    zero_bytes(sections, sizeof(*sections));
+    memset(sections, 0, sizeof(*sections));
     for (i = 0; i < phnum; i++) {
         const elf_phdr_t *ph = &phdrs[i];
         if (ph->p_type == 1u && ph->p_offset == 0) {
@@ -2704,7 +2683,7 @@ static int elf_callback(elf_phdr_info_t *info, size_t size, void *data) {
         }
     }
 
-    zero_bytes(&search->found, sizeof(search->found));
+    memset(&search->found, 0, sizeof(search->found));
     search->found.has_base = 1;
     search->found.base = base;
     search->found.has_eh_frame = has_eh;
@@ -2719,7 +2698,7 @@ static int elf_callback(elf_phdr_info_t *info, size_t size, void *data) {
 
 static elf_found_t elf_find(size_t ip) {
     elf_search_t search;
-    zero_bytes(&search, sizeof(search));
+    memset(&search, 0, sizeof(search));
     search.ip = ip;
     dl_iterate_phdr(elf_callback, &search);
     return search.found;
@@ -2791,13 +2770,7 @@ typedef struct {
 } apple_found_t;
 
 static int mach_name_equals(const u8 *name, const char *literal, size_t literal_len) {
-    size_t i;
-    for (i = 0; i < literal_len; i++) {
-        if (name[i] != (u8) literal[i]) {
-            return 0;
-        }
-    }
-    return name[literal_len] == 0;
+    return memcmp(name, literal, literal_len) == 0 && name[literal_len] == 0;
 }
 
 static void apple_scan_image(const void *header, sword_t slide, size_t ip, apple_found_t *found) {
@@ -2807,7 +2780,7 @@ static void apple_scan_image(const void *header, sword_t slide, size_t ip, apple
     size_t    cmd_addr;
     u32       i;
 
-    zero_bytes(found, sizeof(*found));
+    memset(found, 0, sizeof(*found));
     if (header == (const void *) 0) {
         return;
     }
@@ -2906,8 +2879,8 @@ static apple_found_t apple_find(size_t ip) {
     apple_found_t ip_image;
     apple_found_t fallback;
     apple_found_t none;
-    zero_bytes(&ip_image, sizeof(ip_image));
-    zero_bytes(&fallback, sizeof(fallback));
+    memset(&ip_image, 0, sizeof(ip_image));
+    memset(&fallback, 0, sizeof(fallback));
     count = _dyld_image_count();
     limit = count < 4096u ? count : 4096u;
     for (i = 0; i < limit; i++) {
@@ -2935,7 +2908,7 @@ static apple_found_t apple_find(size_t ip) {
     if (have_fallback) {
         return fallback;
     }
-    zero_bytes(&none, sizeof(none));
+    memset(&none, 0, sizeof(none));
     return none;
 }
 
@@ -3033,7 +3006,7 @@ static void windows_trace_inner(stkwalk_callback cb, void *context) {
     size_t        prev_sp;
     size_t        i;
 
-    zero_bytes(&ctx, sizeof(ctx));
+    memset(&ctx, 0, sizeof(ctx));
     RtlCaptureContext((void *) &ctx);
     prev_ip = context_ip(&ctx);
     prev_sp = context_sp(&ctx);
@@ -3194,14 +3167,13 @@ int stkwalk_module_base(size_t ip, size_t *module_base) {
     if (module_base == (size_t *) 0) {
         return -1;
     }
+    int code = 0;
 #if STKWALK_WINDOWS_UNWIND
-    return windows_module_base(ip, module_base) ? 0 : -1;
+    code = windows_module_base(ip, module_base);
 #elif STKWALK_ELF
-    return elf_module_base(ip, module_base) ? 0 : -1;
+    code = elf_module_base(ip, module_base);
 #elif STKWALK_APPLE_UNWIND
-    return apple_module_base(ip, module_base) ? 0 : -1;
-#else
-    (void) ip;
-    return -1;
+    code = apple_module_base(ip, module_base);
 #endif
+    return code ? 0 : -1;
 }

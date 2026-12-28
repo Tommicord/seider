@@ -3,6 +3,7 @@
 #include <limits.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <string.h>
 
 #include <seider/ioflw.h>
 
@@ -230,7 +231,7 @@ static enum ioflw_status path_copy_result(char *output, size_t capacity, size_t 
         return IOFLW_OVERFLOW;
     }
     if (length > 0) {
-        ioflw_memory_copy(output, source, length);
+        memcpy(output, source, length);
     }
     output[length] = '\0';
     *length_out = length;
@@ -267,8 +268,8 @@ enum ioflw_status ioflw_path_join(char *output, size_t capacity, size_t *length_
     if (output == NULL || length_out == NULL || capacity == 0 || base == NULL || name == NULL) {
         return IOFLW_INVALID_ARGUMENT;
     }
-    base_length = ioflw_cstring_length(base);
-    name_length = ioflw_cstring_length(name);
+    base_length = strlen(base);
+    name_length = strlen(name);
     if (name[0] == '\0' || ioflw_path_is_absolute(name) != 0 || base[0] == '\0') {
         return path_copy_result(output, capacity, length_out, name[0] == '\0' ? base : name,
                                 name[0] == '\0' ? base_length : name_length);
@@ -286,11 +287,11 @@ enum ioflw_status ioflw_path_join(char *output, size_t capacity, size_t *length_
     if (total >= capacity) {
         return IOFLW_OVERFLOW;
     }
-    ioflw_memory_copy(output, base, base_length);
+    memcpy(output, base, base_length);
     if (needs_separator) {
         output[base_length] = path_separator_character();
     }
-    ioflw_memory_copy(output + base_length + (needs_separator ? 1u : 0u), name, name_length);
+    memcpy(output + base_length + (needs_separator ? 1u : 0u), name, name_length);
     output[total] = '\0';
     *length_out = total;
     return IOFLW_OK;
@@ -312,7 +313,7 @@ enum ioflw_status ioflw_path_parent(char *output, size_t capacity, size_t *lengt
     if (output == NULL || length_out == NULL || capacity == 0 || path == NULL || path[0] == '\0') {
         return IOFLW_INVALID_ARGUMENT;
     }
-    length = ioflw_cstring_length(path);
+    length = strlen(path);
 #if IOFLW_OS_WINDOWS
     root_length = path_root_length(path, length);
 #endif
@@ -363,7 +364,7 @@ enum ioflw_status ioflw_path_basename(char *output, size_t capacity, size_t *len
     if (output == NULL || length_out == NULL || capacity == 0 || path == NULL || path[0] == '\0') {
         return IOFLW_INVALID_ARGUMENT;
     }
-    length = ioflw_cstring_length(path);
+    length = strlen(path);
 #if IOFLW_OS_WINDOWS
     root_length = path_root_length(path, length);
 #endif
@@ -460,8 +461,6 @@ enum ioflw_status ioflw_path_exists(const char *path, int *exists_out) {
     }
     *exists_out = 1;
     return IOFLW_OK;
-#else
-    return IOFLW_UNSUPPORTED;
 #endif
 }
 
@@ -543,8 +542,6 @@ enum ioflw_status ioflw_path_info(const char *path, struct ioflw_path_info *info
         (void) close(descriptor);
         return IOFLW_OK;
     }
-#else
-    return IOFLW_UNSUPPORTED;
 #endif
 }
 
@@ -570,8 +567,6 @@ enum ioflw_status ioflw_mkdir(const char *path) {
         return ioflw_system_status();
     }
     return IOFLW_OK;
-#else
-    return IOFLW_UNSUPPORTED;
 #endif
 }
 
@@ -597,8 +592,6 @@ enum ioflw_status ioflw_rmdir(const char *path) {
         return ioflw_system_status();
     }
     return IOFLW_OK;
-#else
-    return IOFLW_UNSUPPORTED;
 #endif
 }
 
@@ -624,8 +617,6 @@ enum ioflw_status ioflw_unlink(const char *path) {
         return ioflw_system_status();
     }
     return IOFLW_OK;
-#else
-    return IOFLW_UNSUPPORTED;
 #endif
 }
 
@@ -656,8 +647,6 @@ enum ioflw_status ioflw_rename(const char *old_path, const char *new_path) {
         return ioflw_system_status();
     }
     return IOFLW_OK;
-#else
-    return IOFLW_UNSUPPORTED;
 #endif
 }
 
@@ -690,7 +679,7 @@ enum ioflw_status ioflw_curdir(char *output, size_t capacity, size_t *length_out
             return IOFLW_OVERFLOW;
         }
         if (converted > 0) {
-            ioflw_memory_copy(output, converted_text, converted);
+            memcpy(output, converted_text, converted);
         }
         output[converted] = '\0';
         *length_out = converted;
@@ -700,10 +689,8 @@ enum ioflw_status ioflw_curdir(char *output, size_t capacity, size_t *length_out
     if (getcwd(output, capacity) == NULL) {
         return ioflw_system_status();
     }
-    *length_out = ioflw_cstring_length(output);
+    *length_out = strlen(output);
     return IOFLW_OK;
-#else
-    return IOFLW_UNSUPPORTED;
 #endif
 }
 
@@ -729,8 +716,6 @@ enum ioflw_status ioflw_chdir(const char *path) {
         return ioflw_system_status();
     }
     return IOFLW_OK;
-#else
-    return IOFLW_UNSUPPORTED;
 #endif
 }
 
@@ -776,7 +761,7 @@ enum ioflw_status ioflw_opendir(struct ioflw_directory *directory, const char *p
         }
         wide[pattern_length++] = '*';
         wide[pattern_length] = 0;
-        ioflw_memory_zero(&data, sizeof(data));
+        memset(&data, 0, sizeof(data));
         handle = FindFirstFileW(wide, &data);
         if (handle == IOFLW_INVALID_HANDLE) {
             unsigned long code = GetLastError();
@@ -809,7 +794,7 @@ enum ioflw_status ioflw_opendir(struct ioflw_directory *directory, const char *p
                 }
                 break;
             }
-            ioflw_memory_zero(&data, sizeof(data));
+            memset(&data, 0, sizeof(data));
             if (FindNextFileW(handle, &data) == 0) {
                 unsigned long     code = GetLastError();
                 enum ioflw_status failure = code == 18ul ? IOFLW_OK : ioflw_system_status();
@@ -859,8 +844,6 @@ enum ioflw_status ioflw_opendir(struct ioflw_directory *directory, const char *p
         directory->state = IOFLW_DIRECTORY_STATE_OPEN;
         return status;
     }
-#else
-    return IOFLW_UNSUPPORTED;
 #endif
 }
 
@@ -916,7 +899,7 @@ enum ioflw_status ioflw_nextdir(struct ioflw_directory *directory, char *name, s
             }
             for (;;) {
                 wide_length = 0;
-                ioflw_memory_zero(&data, sizeof(data));
+                memset(&data, 0, sizeof(data));
                 if (FindNextFileW((void *) (intptr_t) directory->native, &data) == 0) {
                     unsigned long code = GetLastError();
 
@@ -945,7 +928,7 @@ enum ioflw_status ioflw_nextdir(struct ioflw_directory *directory, char *name, s
             return IOFLW_OVERFLOW;
         }
         if (directory->first_name_length > 0) {
-            ioflw_memory_copy(name, directory->buffer, directory->first_name_length);
+            memcpy(name, directory->buffer, directory->first_name_length);
         }
         name[directory->first_name_length] = '\0';
         *length_out = directory->first_name_length;
@@ -987,7 +970,7 @@ enum ioflw_status ioflw_nextdir(struct ioflw_directory *directory, char *name, s
                     return IOFLW_OVERFLOW;
                 }
                 if (name_length > 0) {
-                    ioflw_memory_copy(name, entry + 21, name_length);
+                    memcpy(name, entry + 21, name_length);
                 }
                 name[name_length] = '\0';
                 directory->position += record_length;
@@ -1058,7 +1041,7 @@ enum ioflw_status ioflw_nextdir(struct ioflw_directory *directory, char *name, s
                     return IOFLW_OVERFLOW;
                 }
                 if (name_length > 0) {
-                    ioflw_memory_copy(name, entry + 19, name_length);
+                    memcpy(name, entry + 19, name_length);
                 }
                 name[name_length] = '\0';
                 directory->position += record_length;
@@ -1086,8 +1069,6 @@ enum ioflw_status ioflw_nextdir(struct ioflw_directory *directory, char *name, s
             }
         }
     }
-#else
-    return IOFLW_UNSUPPORTED;
 #endif
 }
 
