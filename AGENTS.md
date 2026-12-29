@@ -3,8 +3,8 @@
 ## Overview
 
 Seider is a free, open-source, local-first security gate for AI-written code. It detects security flaws and weakened guardrails, then signs a
-diff-scoped receipt of what was checked and skipped. It ships as a single static C17 executable with no runtime dependencies and is exposed through
-CLI, CI, and MCP surfaces, with optional adapters that invoke external scanners when configured.
+diff-scoped receipt of what was checked and skipped. It ships as a single C17 executable (the platform C library is allowed, with no bundled
+runtime dependencies) and is exposed through CLI, CI, and MCP surfaces, with optional adapters that invoke external scanners when configured.
 
 One rule sits underneath the product and therefore underneath this file: the author of the code cannot be the auditor. It is why analysis stays
 deterministic, why an unavailable check is reported as `skipped` rather than `clean`, and why nothing may quietly weaken a guardrail to make a change
@@ -65,7 +65,7 @@ make help               # list all targets and variables
 ```
 
 Compiler flags belong to the Makefile, not to a local invocation: C17 with `-Wall -Wextra -Wpedantic`, plus
-`-fno-stack-protector -fdata-sections -ffunction-sections`, `-O2 -DNDEBUG` in release, and
+`-fno-stack-protector -fdata-sections -ffunction-sections`, `-Os -DNDEBUG -fno-ident` in release, and
 `-O0 -g3 -DDEBUG -fno-omit-frame-pointer` in debug. If a build needs different flags, change the Makefile rather than passing them by hand.
 
 | Variable                        | Effect                                                      |
@@ -108,8 +108,7 @@ strict-aliasing violations.
 ### Headers
 
 Project headers stay free of include dependencies. A `.h` file must not include compiler or standard headers such as `stdint.h`, `stddef.h`, or
-`stdbool.h`, only allowed including project headers, and every `#include` directive belongs in a `.c` file. In a `.c` file, include a compiler-provided header only when the freestanding
-types or macros it provides are actually needed, and never include or call a hosted libc API.
+`stdbool.h`, only allowed including project headers, and every `#include` directive belongs in a `.c` file. In a `.c` file, include a standard C header only when the types, macros, or declarations it provides are actually needed. Standard C memory and string routines such as `memcpy`, `memmove`, `memset`, `memcmp`, and `strlen` are allowed, but core code must not allocate heap memory or perform hosted I/O.
 
 ### Style and comments
 
@@ -160,7 +159,7 @@ directly from its folder. The orchestrator `tools/setest/Makefile` discovers eve
 sorted order, and fails clearly when no suite exists. From the repository root, `make test` delegates to it, and `make tools` runs every
 `tools/*/Makefile`; `tools/` is excluded from core source discovery.
 
-Core objects stay freestanding, while the test harness is ordinary hosted C17 that may use the C library and is not shipped; never add a libc call
+Core objects must not allocate heap memory or perform hosted I/O, while the test harness is ordinary hosted C17 that may use the C library and is not shipped; never add an allocation or hosted I/O call
 to core to make a test pass. Suite binaries register their cases in an explicit table and produce deterministic TAP-style output with file, line,
 expected, and actual values on failure; assertions come from the project harness, not `assert()`, and must report and return to the runner instead of
 aborting the process. Crash containment for hostile-input parsers is a later runner mode that re-executes the same binary, not a reason to add

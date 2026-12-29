@@ -28,7 +28,7 @@ int signlasync_resolve_module(size_t ip, const char **module_out, size_t *module
 
 /* Initializes the module cache and platform symbol-resolution state. Repeated
  * calls are no-ops. */
-void signlasync_module_init();
+void signlasync_module_init(void);
 
 /* Looks up the cached module base for ip. Returns 0 and stores the base when
  * found, or -1 when unavailable. Safe to call from a signal handler. */
